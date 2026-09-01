@@ -5,6 +5,17 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.2.1] - 2026-09-01
+
+### Fixed
+
+- **Chat Model streaming: tool call arguments could be lost with the AI Agent** — streamed tool calls were emitted as argument fragments that could collapse together when a response contained several parallel tool calls (the n8n adapter pins every chunk to the same index), and the early id/name chunk looked like a completed empty-args tool call to per-chunk consumers. Each tool call is now emitted as one complete chunk once its arguments are fully streamed: verified end-to-end through n8n's real Agent v3 streaming pipeline, parallel calls included. Fixes "empty tool args when `enableStreaming` is on"; the previous "parallel tool calls collapse in streaming" limitation is gone.
+- **Replay hygiene**: n8n's agent step reconstruction injects the tool call's own `id` into the replayed argument object (upstream bug in `buildSteps`) — the Chat Model now strips that spurious key before sending history back to Anthropic, keeping replayed `tool_use.input` byte-clean.
+
+### Added
+
+- Behavioral tests: parallel streamed tool calls, no-empty-args-chunk regression, and replayed-args hygiene.
+
 ## [1.2.0] - 2026-08-21
 
 ### Added

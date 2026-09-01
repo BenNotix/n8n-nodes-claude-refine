@@ -160,6 +160,11 @@ function toolUseBlockFrom(part: MessageContent, fallbackId: string): IDataObject
 			input = {};
 		}
 	}
+	// n8n's agent step reconstruction (buildSteps) injects the tool call's own
+	// id into the replayed args object — strip that pollution before replay
+	if (input.id === part.toolCallId) {
+		delete input.id;
+	}
 	return {
 		type: 'tool_use',
 		id: part.toolCallId ?? fallbackId,
@@ -568,13 +573,9 @@ export class ClaudeChatModel extends BaseChatModel {
 							signature: '',
 							partialJson: '',
 						});
-						if (block.type === 'tool_use') {
-							yield {
-								type: 'tool-call-delta',
-								id: block.id as string,
-								name: block.name as string,
-							};
-						}
+						// tool_use: no chunk yet — the whole call is emitted once complete
+						// (an early id+name chunk already LOOKS like a finished tool call
+						// with empty args to per-chunk consumers such as the AI Agent)
 						break;
 					}
 					case 'content_block_delta': {
@@ -600,17 +601,7 @@ export class ClaudeChatModel extends BaseChatModel {
 							if (state !== undefined) {
 								state.partialJson += (delta.partial_json as string) ?? '';
 							}
-							// Only client tool_use blocks become agent tool calls —
-							// server_tool_use / mcp_tool_use run on Anthropic's side.
-							// id/name were sent with the first chunk (content_block_start)
-							// and must NOT repeat: LangChain concatenates the string
-							// fields of tool_call_chunks when merging them.
-							if (state?.type === 'tool_use') {
-								yield {
-									type: 'tool-call-delta',
-									argumentsDelta: (delta.partial_json as string) ?? '',
-								};
-							}
+							// Accumulated only — the complete call is emitted at block stop
 						}
 						break;
 					}
@@ -619,10 +610,23 @@ export class ClaudeChatModel extends BaseChatModel {
 						if (state === undefined) {
 							break;
 						}
-						// Thinking and server-tool blocks travel as complete provider
-						// content so replayed history keeps them (text is already
-						// streamed as deltas; client tool_use as tool-call deltas)
-						if (state.type !== 'text' && state.type !== 'tool_use') {
+						if (state.type === 'tool_use') {
+							// One complete chunk per tool call: it parses correctly for
+							// per-chunk consumers (the AI Agent) AND for stream concat —
+							// LangChain keeps complete chunks with distinct ids separate,
+							// so parallel tool calls survive despite the adapter's fixed
+							// chunk index. Only client tool_use blocks become agent tool
+							// calls; server_tool_use / mcp_tool_use run on Anthropic's side.
+							yield {
+								type: 'tool-call-delta',
+								id: state.raw.id as string,
+								name: state.raw.name as string,
+								argumentsDelta: state.partialJson !== '' ? state.partialJson : '{}',
+							};
+						} else if (state.type !== 'text') {
+							// Thinking and server-tool blocks travel as complete provider
+							// content so replayed history keeps them (text is already
+							// streamed as deltas)
 							yield {
 								type: 'content',
 								content: {

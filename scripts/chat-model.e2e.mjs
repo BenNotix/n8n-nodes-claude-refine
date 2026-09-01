@@ -239,10 +239,19 @@ console.log('5. streaming: text + single tool call');
 	const bound = adapter.bindTools([SEARCH_TOOL]);
 
 	let assembled;
+	let emptyArgsToolCallSeen = false;
 	for await (const chunk of bound._streamResponseChunks([new HumanMessage('go')], {})) {
+		// Regression for the Agent v3 streaming bug: a per-chunk consumer must
+		// never see a tool call whose args are still empty
+		for (const toolCall of chunk.message.tool_calls ?? []) {
+			if (Object.keys(toolCall.args ?? {}).length === 0) {
+				emptyArgsToolCallSeen = true;
+			}
+		}
 		assembled = assembled === undefined ? chunk.message : assembled.concat(chunk.message);
 	}
 	const chunks = assembled?.tool_call_chunks ?? [];
+	check('no intermediate chunk exposes an empty-args tool call', !emptyArgsToolCallSeen);
 	check('one merged tool_call_chunk', chunks.length === 1, JSON.stringify(chunks));
 	check('streamed tool name not duplicated', chunks[0]?.name === 'search_projects', chunks[0]?.name);
 	check('streamed id not duplicated', chunks[0]?.id === 'toolu_s', chunks[0]?.id);
@@ -252,6 +261,93 @@ console.log('5. streaming: text + single tool call');
 	} catch {}
 	check('streamed args parse to the full input', parsedArgs?.query === 'furious', chunks[0]?.args);
 	check('streamed text intact', assembled?.text === 'Checking', assembled?.text);
+}
+
+// ---------------------------------------------------------------------------
+console.log('5c. streaming: parallel tool calls survive');
+{
+	const sse = (payload) => Buffer.from(`data: ${JSON.stringify(payload)}\n\n`, 'utf8');
+	async function* fakeStream() {
+		yield sse({ type: 'message_start', message: { usage: { input_tokens: 5 } } });
+		yield sse({
+			type: 'content_block_start',
+			index: 0,
+			content_block: { type: 'tool_use', id: 'toolu_p1', name: 'search_projects', input: {} },
+		});
+		yield sse({
+			type: 'content_block_delta',
+			index: 0,
+			delta: { type: 'input_json_delta', partial_json: '{"query":"alpha"}' },
+		});
+		yield sse({ type: 'content_block_stop', index: 0 });
+		yield sse({
+			type: 'content_block_start',
+			index: 1,
+			content_block: { type: 'tool_use', id: 'toolu_p2', name: 'search_projects', input: {} },
+		});
+		yield sse({
+			type: 'content_block_delta',
+			index: 1,
+			delta: { type: 'input_json_delta', partial_json: '{"query":"beta"}' },
+		});
+		yield sse({ type: 'content_block_stop', index: 1 });
+		yield sse({ type: 'message_delta', delta: { stop_reason: 'tool_use' }, usage: { output_tokens: 9 } });
+		yield sse({ type: 'message_stop' });
+	}
+	const ctx = makeCtx([() => fakeStream()]);
+	const adapter = new LangchainChatModelAdapter(makeModel(ctx), undefined);
+	const bound = adapter.bindTools([SEARCH_TOOL]);
+	let assembled;
+	for await (const chunk of bound._streamResponseChunks([new HumanMessage('both')], {})) {
+		assembled = assembled === undefined ? chunk.message : assembled.concat(chunk.message);
+	}
+	const toolCalls = assembled?.tool_calls ?? [];
+	check('two parallel streamed tool calls', toolCalls.length === 2, JSON.stringify(toolCalls));
+	check(
+		'each keeps its own args',
+		toolCalls[0]?.args?.query === 'alpha' && toolCalls[1]?.args?.query === 'beta',
+		JSON.stringify(toolCalls.map((c) => c.args)),
+	);
+	check(
+		'each keeps its own id',
+		toolCalls[0]?.id === 'toolu_p1' && toolCalls[1]?.id === 'toolu_p2',
+	);
+}
+
+// ---------------------------------------------------------------------------
+console.log("4b. replay: n8n buildSteps' spurious id inside tool args is stripped");
+{
+	const ctx = makeCtx([
+		{
+			id: 'msg_4c',
+			content: [{ type: 'text', text: 'ok' }],
+			stop_reason: 'end_turn',
+			model: 'claude-sonnet-4-6',
+			usage: { input_tokens: 1, output_tokens: 1 },
+		},
+	]);
+	const adapter = new LangchainChatModelAdapter(makeModel(ctx), undefined);
+	const { AIMessage } = require('@langchain/core/messages');
+	// What n8n's Agent replays after executing a tool: args polluted with the
+	// tool call's own id (upstream buildSteps bug)
+	const replayed = new AIMessage({
+		content: '',
+		tool_calls: [
+			{ id: 'toolu_z', name: 'search_projects', args: { query: 'q', id: 'toolu_z' }, type: 'tool_call' },
+		],
+	});
+	await adapter.invoke([
+		new HumanMessage('find q'),
+		replayed,
+		new ToolMessage({ content: 'r', tool_call_id: 'toolu_z', name: 'search_projects' }),
+	]);
+	const assistantMessage = ctx.requests[0].body.messages.find((m) => m.role === 'assistant');
+	const toolUse = assistantMessage?.content.find((b) => b.type === 'tool_use');
+	check(
+		'spurious id removed from replayed tool_use input',
+		toolUse?.input?.query === 'q' && toolUse?.input?.id === undefined,
+		JSON.stringify(toolUse?.input),
+	);
 }
 
 // ---------------------------------------------------------------------------
