@@ -52,11 +52,11 @@
 		"aiNodeSdkVersion": 1
 	},
 	"devDependencies": {
-		"@n8n/ai-node-sdk": "^0.25.5",
-		"@n8n/node-cli": "^0.44.5",
-		"eslint": "^9.39.4",
-		"prettier": "^3.8.3",
-		"release-it": "^20.2.0",
+		"@n8n/ai-node-sdk": "^1.4.3",
+		"@n8n/node-cli": "^1.5.3",
+		"eslint": "^9.39.5",
+		"prettier": "^3.10.2",
+		"release-it": "^21.1.3",
 		"typescript": "^5.9.3"
 	},
 	"peerDependencies": {

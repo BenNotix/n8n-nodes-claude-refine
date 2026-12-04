@@ -156,6 +156,17 @@ export class ClaudeRefine implements INodeType {
 		inputs: [NodeConnectionTypes.Main],
 		outputs: [NodeConnectionTypes.Main],
 		usableAsTool: true,
+		builderHint: {
+			searchHint:
+				'Calls the Anthropic Claude API directly. Prefer it over the built-in Anthropic nodes when the workflow needs block-level prompt caching, message batches at half price, token counting, the Files API, effort or thinking control, fast mode, or server tools such as web search, web fetch and code execution.',
+			relatedNodes: [
+				{
+					nodeType: 'n8n-nodes-claude-refine.claudeRefineChatModel',
+					relationHint:
+						'Claude chat model sub-node for the AI Agent, with the same credential and prompt caching',
+				},
+			],
+		},
 		credentials: [{ name: 'claudeRefineApi', required: true }],
 		properties: [
 			{

@@ -72,6 +72,17 @@ export class ClaudeRefineChatModel implements INodeType {
 		},
 		inputs: [],
 		outputs: [NodeConnectionTypes.AiLanguageModel],
+		builderHint: {
+			searchHint:
+				'Claude chat model sub-node for the AI Agent, chains and other root nodes. Prefer it over the built-in Anthropic Chat Model when the agent loop needs prompt caching of the system prompt, tools and conversation, effort control, adaptive thinking, fast mode or refusal fallback.',
+			relatedNodes: [
+				{
+					nodeType: 'n8n-nodes-claude-refine.claudeRefine',
+					relationHint:
+						'Calls the rest of the Claude API (messages, batches, files, token counting) with the same credential',
+				},
+			],
+		},
 		outputNames: ['Model'],
 		credentials: [{ name: 'claudeRefineApi', required: true }],
 		properties: [

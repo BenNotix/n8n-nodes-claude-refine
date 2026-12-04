@@ -13,13 +13,13 @@ jobs:
       - uses: actions/checkout@v5
       - uses: actions/setup-node@v5
         with:
-          node-version: 22
+          node-version: 24
           cache: npm
       - run: npm ci
       - run: npm run lint
       - run: npm run build
       # Behavioral tests of the Chat Model sub-node against the real
-      # @n8n/ai-utilities adapter — catches SDK->LangChain contract breaks
-      # (lost tool calls, thinking replay, caching placement) that lint
-      # and tsc cannot see
+      # @n8n/ai-utilities adapter. They catch SDK to LangChain contract
+      # breaks (lost tool calls, thinking replay, caching placement) that
+      # lint and tsc cannot see
       - run: npm test
