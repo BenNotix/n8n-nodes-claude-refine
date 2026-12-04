@@ -1,5 +1,5 @@
 {
-	"name": "Claude Refine — AI Agent with cached Chat Model",
+	"name": "Claude Refine: AI Agent with cached Chat Model",
 	"nodes": [
 		{
 			"parameters": {
@@ -26,7 +26,7 @@
 		},
 		{
 			"parameters": {
-				"model": "claude-sonnet-4-6",
+				"model": "claude-sonnet-5-5",
 				"promptCaching": {
 					"systemTtl": "5m",
 					"toolsTtl": "5m",
@@ -43,7 +43,7 @@
 			"typeVersion": 1,
 			"position": [180, 220],
 			"notesInFlow": true,
-			"notes": "Every agent step re-reads the previous steps from cache — watch cache_read_input_tokens in the logs"
+			"notes": "Every agent step re-reads the previous steps from cache. Watch cache_read_input_tokens in the logs"
 		}
 	],
 	"connections": {

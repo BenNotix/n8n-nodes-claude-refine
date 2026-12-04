@@ -1,5 +1,5 @@
 {
-	"name": "Claude Refine — cached knowledge base Q&A",
+	"name": "Claude Refine: cached knowledge base Q&A",
 	"nodes": [
 		{
 			"parameters": {},
@@ -13,10 +13,10 @@
 			"parameters": {
 				"resource": "message",
 				"operation": "countTokens",
-				"model": "claude-sonnet-4-6",
+				"model": "claude-sonnet-5-5",
 				"inputType": "prompt",
 				"prompt": "What is our refund policy for yearly plans?",
-				"system": "You are the support assistant of ACME Corp. Answer strictly from the knowledge base below.\n\n<knowledge_base>\nPaste your large, stable knowledge base here — this is the part the next node caches.\n</knowledge_base>"
+				"system": "You are the support assistant of ACME Corp. Answer strictly from the knowledge base below.\n\n<knowledge_base>\nPaste your large, stable knowledge base here. This is the part the next node caches.\n</knowledge_base>"
 			},
 			"id": "d1f2a3b4-0000-4000-8000-000000000002",
 			"name": "Count Tokens (free pre-flight)",
@@ -28,10 +28,10 @@
 			"parameters": {
 				"resource": "message",
 				"operation": "create",
-				"model": "claude-sonnet-4-6",
+				"model": "claude-sonnet-5-5",
 				"inputType": "prompt",
 				"prompt": "What is our refund policy for yearly plans?",
-				"system": "You are the support assistant of ACME Corp. Answer strictly from the knowledge base below.\n\n<knowledge_base>\nPaste your large, stable knowledge base here — this is the part the next node caches.\n</knowledge_base>",
+				"system": "You are the support assistant of ACME Corp. Answer strictly from the knowledge base below.\n\n<knowledge_base>\nPaste your large, stable knowledge base here. This is the part the next node caches.\n</knowledge_base>",
 				"maxTokens": 1024,
 				"promptCaching": {
 					"systemTtl": "1h"

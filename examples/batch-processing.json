@@ -1,5 +1,5 @@
 {
-	"name": "Claude Refine — bulk classification at 50% cost (batches)",
+	"name": "Claude Refine: bulk classification at 50% cost (batches)",
 	"nodes": [
 		{
 			"parameters": {},
@@ -11,7 +11,7 @@
 		},
 		{
 			"parameters": {
-				"jsCode": "// Demo items — replace with your own data source\nreturn [\n\t{ json: { text: 'The delivery arrived two weeks late and the box was damaged.' } },\n\t{ json: { text: 'Absolutely love the product, five stars!' } },\n\t{ json: { text: 'How do I reset my password?' } },\n];"
+				"jsCode": "// Demo items: replace with your own data source\nreturn [\n\t{ json: { text: 'The delivery arrived two weeks late and the box was damaged.' } },\n\t{ json: { text: 'Absolutely love the product, five stars!' } },\n\t{ json: { text: 'How do I reset my password?' } },\n];"
 			},
 			"id": "b2c3d4e5-0000-4000-8000-000000000002",
 			"name": "Items to classify",

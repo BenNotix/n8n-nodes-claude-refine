@@ -20,7 +20,6 @@ import {
 	buildMessageRequestBody,
 	claudeApiRequest,
 	claudeApiRequestAllItems,
-	FILES_API_BETA,
 	parseJsonParameter,
 } from './GenericFunctions';
 
@@ -39,6 +38,7 @@ function simplifyMessageResponse(response: IDataObject, parseStructured: boolean
 	const toolUses: IDataObject[] = [];
 	const citations: IDataObject[] = [];
 	const serverToolResults: IDataObject[] = [];
+	const fallbacks: IDataObject[] = [];
 
 	for (const block of content) {
 		if (block.type === 'text') {
@@ -52,6 +52,8 @@ function simplifyMessageResponse(response: IDataObject, parseStructured: boolean
 			}
 		} else if (block.type === 'tool_use') {
 			toolUses.push(block);
+		} else if (block.type === 'fallback') {
+			fallbacks.push(block);
 		} else if (typeof block.type === 'string' && block.type.endsWith('_tool_result')) {
 			serverToolResults.push(block);
 		}
@@ -70,7 +72,7 @@ function simplifyMessageResponse(response: IDataObject, parseStructured: boolean
 			simplified.parsed = jsonParse<IDataObject>(text);
 		} catch {
 			// Structured output requested but the reply is not valid JSON
-			// (refusal, max_tokens cutoff…) — the raw text is still returned
+			// (refusal, max_tokens cutoff…): the raw text is still returned
 		}
 	}
 	if (response.stop_details !== undefined && response.stop_details !== null) {
@@ -90,6 +92,9 @@ function simplifyMessageResponse(response: IDataObject, parseStructured: boolean
 	}
 	if (serverToolResults.length > 0) {
 		simplified.serverToolResults = serverToolResults;
+	}
+	if (fallbacks.length > 0) {
+		simplified.fallbacks = fallbacks;
 	}
 	if (response.container !== undefined && response.container !== null) {
 		simplified.container = response.container;
@@ -144,7 +149,7 @@ export class ClaudeRefine implements INodeType {
 		version: 1,
 		subtitle: '={{$parameter["operation"] + ": " + $parameter["resource"]}}',
 		description:
-			'Use the full Anthropic Claude API — messages with prompt caching, extended thinking, tools, citations and structured outputs, plus batches, token counting, files and models',
+			'Use the full Anthropic Claude API: messages with prompt caching, extended thinking, tools, citations and structured outputs, plus batches, token counting, files and models',
 		defaults: {
 			name: 'Claude Refine',
 		},
@@ -238,14 +243,14 @@ export class ClaudeRefine implements INodeType {
 					if (!CUSTOM_ID_PATTERN.test(customId)) {
 						throw new NodeOperationError(
 							this.getNode(),
-							`Custom ID "${customId}" is invalid — use 1–64 letters, digits, underscores or dashes`,
+							`Custom ID "${customId}" is invalid. Use 1 to 64 letters, digits, underscores or dashes.`,
 							{ itemIndex: i },
 						);
 					}
 					if (seenCustomIds.has(customId)) {
 						throw new NodeOperationError(
 							this.getNode(),
-							`Custom ID "${customId}" is used by more than one item — every request of a batch needs a unique one`,
+							`Custom ID "${customId}" is used by more than one item. Every request of a batch needs a unique one.`,
 							{ itemIndex: i },
 						);
 					}
@@ -270,7 +275,7 @@ export class ClaudeRefine implements INodeType {
 						Object.assign(params, overrides);
 					}
 					// A single empty user message means the Prompt was forgotten (and
-					// no messages override replaced it) — fail before submitting the batch
+					// no messages override replaced it): fail before submitting the batch
 					const finalMessages = params.messages as IDataObject[];
 					if (
 						Array.isArray(finalMessages) &&
@@ -280,7 +285,7 @@ export class ClaudeRefine implements INodeType {
 					) {
 						throw new NodeOperationError(
 							this.getNode(),
-							'The Prompt is empty for this item — set Prompt or provide messages through Params Overrides (JSON)',
+							'The Prompt is empty for this item. Set Prompt or provide messages through Params Overrides (JSON).',
 							{ itemIndex: i },
 						);
 					}
@@ -303,7 +308,7 @@ export class ClaudeRefine implements INodeType {
 					return [returnData];
 				}
 				if (error instanceof NodeApiError || error instanceof NodeOperationError) {
-					// Already one of the n8n error classes — re-throw as-is
+					// Already one of the n8n error classes: re-throw as-is
 					const alreadyWrapped = error;
 					throw alreadyWrapped;
 				}
@@ -401,7 +406,7 @@ export class ClaudeRefine implements INodeType {
 						if (batch.processing_status !== 'ended') {
 							throw new NodeOperationError(
 								this.getNode(),
-								`Batch ${batchId} has not ended yet (status: ${batch.processing_status}) — poll the Get operation until processing_status is "ended"`,
+								`Batch ${batchId} has not ended yet (status: ${batch.processing_status}). Poll the Get operation until processing_status is "ended".`,
 								{ itemIndex: i },
 							);
 						}
@@ -413,8 +418,8 @@ export class ClaudeRefine implements INodeType {
 								{ itemIndex: i },
 							);
 						}
-						// results_url is absolute and always points at api.anthropic.com —
-						// re-anchor the known results path on the credential base URL so
+						// results_url is absolute and always points at api.anthropic.com.
+						// Re-anchor the known results path on the credential base URL so
 						// custom gateways keep working
 						const raw = (await claudeApiRequest.call(
 							this,
@@ -440,11 +445,12 @@ export class ClaudeRefine implements INodeType {
 						);
 					} else {
 						const batchId = this.getNodeParameter('batchId', i) as string;
-						responseData = await claudeApiRequest.call(
+						const deleted = await claudeApiRequest.call(
 							this,
 							'DELETE',
 							`/v1/messages/batches/${encodeURIComponent(batchId)}`,
 						);
+						responseData = { deleted: true, id: deleted.id ?? batchId };
 					}
 				} else if (resource === 'file') {
 					// ----------------------------------------
@@ -469,9 +475,15 @@ export class ClaudeRefine implements INodeType {
 						const boundary = `----n8nClaudeRefine${Math.random().toString(36).slice(2)}${Date.now().toString(36)}`;
 						// Control characters or quotes in the filename would corrupt the part header
 						const safeFileName = fileName.replace(/[\r\n]+/g, ' ').replace(/"/g, "'");
+						const expiresInSeconds = this.getNodeParameter('expiresInSeconds', i, 0) as number;
+						const expiryPart =
+							expiresInSeconds > 0
+								? `--${boundary}\r\ncontent-disposition: form-data; name="expires_in_seconds"\r\n\r\n` +
+									`${Math.floor(expiresInSeconds)}\r\n`
+								: '';
 						const body = Buffer.concat([
 							Buffer.from(
-								`--${boundary}\r\ncontent-disposition: form-data; name="file"; filename="${safeFileName}"\r\n` +
+								`${expiryPart}--${boundary}\r\ncontent-disposition: form-data; name="file"; filename="${safeFileName}"\r\n` +
 									`Content-Type: ${mimeType}\r\n\r\n`,
 								'utf8',
 							),
@@ -480,7 +492,6 @@ export class ClaudeRefine implements INodeType {
 						]);
 						responseData = await claudeApiRequest.call(this, 'POST', '/v1/files', {
 							body,
-							betas: [FILES_API_BETA],
 							headers: { 'Content-Type': `multipart/form-data; boundary=${boundary}` },
 						});
 					} else if (operation === 'get') {
@@ -489,14 +500,11 @@ export class ClaudeRefine implements INodeType {
 							this,
 							'GET',
 							`/v1/files/${encodeURIComponent(fileId)}`,
-							{
-								betas: [FILES_API_BETA],
-							},
 						);
 					} else if (operation === 'getMany') {
 						const returnAll = this.getNodeParameter('returnAll', i) as boolean;
 						responseData = await claudeApiRequestAllItems.call(this, '/v1/files', {
-							betas: [FILES_API_BETA],
+							pagination: 'page',
 							maxItems: returnAll ? undefined : (this.getNodeParameter('limit', i) as number),
 						});
 					} else if (operation === 'download') {
@@ -506,15 +514,12 @@ export class ClaudeRefine implements INodeType {
 							this,
 							'GET',
 							`/v1/files/${encodeURIComponent(fileId)}`,
-							{
-								betas: [FILES_API_BETA],
-							},
 						);
 						const content = (await claudeApiRequest.call(
 							this,
 							'GET',
 							`/v1/files/${encodeURIComponent(fileId)}/content`,
-							{ betas: [FILES_API_BETA], encoding: 'arraybuffer' },
+							{ encoding: 'arraybuffer' },
 						)) as unknown as Buffer;
 						const binaryData = await this.helpers.prepareBinaryData(
 							Buffer.from(content),
@@ -529,14 +534,12 @@ export class ClaudeRefine implements INodeType {
 						continue;
 					} else {
 						const fileId = this.getNodeParameter('fileId', i) as string;
-						responseData = await claudeApiRequest.call(
+						const deleted = await claudeApiRequest.call(
 							this,
 							'DELETE',
 							`/v1/files/${encodeURIComponent(fileId)}`,
-							{
-								betas: [FILES_API_BETA],
-							},
 						);
+						responseData = { deleted: true, id: deleted.id ?? fileId };
 					}
 				} else if (resource === 'model') {
 					// ----------------------------------------
@@ -562,9 +565,11 @@ export class ClaudeRefine implements INodeType {
 					const method = this.getNodeParameter('method', i) as IHttpRequestMethods;
 					const endpoint = this.getNodeParameter('endpoint', i) as string;
 					if (!endpoint.startsWith('/')) {
-						throw new NodeOperationError(this.getNode(), 'Endpoint must start with /', {
-							itemIndex: i,
-						});
+						throw new NodeOperationError(
+							this.getNode(),
+							"'Endpoint' must start with a slash, e.g. /v1/messages",
+							{ itemIndex: i },
+						);
 					}
 					const qs = parseJsonParameter.call(
 						this,
@@ -602,7 +607,7 @@ export class ClaudeRefine implements INodeType {
 					continue;
 				}
 				if (error instanceof NodeApiError || error instanceof NodeOperationError) {
-					// Already one of the n8n error classes — re-throw as-is
+					// Already one of the n8n error classes: re-throw as-is
 					const alreadyWrapped = error;
 					throw alreadyWrapped;
 				}

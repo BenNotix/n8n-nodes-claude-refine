@@ -22,7 +22,7 @@ export class ClaudeRefineApi implements ICredentialType {
 	properties: INodeProperties[] = [
 		{
 			displayName:
-				'Create an API key in the Anthropic Console (console.anthropic.com → API Keys). Workspace-scoped keys are recommended so the node only sees the files and batches of that workspace.',
+				'Create an API key in the Claude Console at platform.claude.com. Use a key of a dedicated workspace: the node then only sees the files and batches of that workspace.',
 			name: 'notice',
 			type: 'notice',
 			default: '',

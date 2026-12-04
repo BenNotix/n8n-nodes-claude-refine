@@ -133,7 +133,7 @@ export const messageFields: INodeProperties[] = [
 		displayOptions: { show: { resource: ['message'], inputType: ['json'] } },
 		default: '[\n\t{\n\t\t"role": "user",\n\t\t"content": ""\n\t}\n]',
 		description:
-			'The messages array exactly as the Anthropic API expects it — roles user/assistant (and system on supported models), string content or content-block arrays, including cache_control, tool_result and thinking blocks',
+			'The messages array exactly as the Anthropic API expects it: roles user/assistant (and system on supported models), string content or content-block arrays, including cache_control, tool_result and thinking blocks',
 	},
 	{
 		displayName: 'System Prompt',
@@ -152,7 +152,7 @@ export const messageFields: INodeProperties[] = [
 		displayOptions: { show: { resource: ['message'], operation: ['create'] } },
 		default: 4096,
 		description:
-			'Hard cap on generated tokens (thinking + text combined). The node does not stream, so very large values (over ~16,000) can hit HTTP timeouts — raise the Timeout option accordingly.',
+			'Hard cap on generated tokens (thinking + text combined). The node does not stream, so very large values (over ~16,000) can hit HTTP timeouts. Raise the Timeout option accordingly.',
 	},
 	{
 		displayName: 'Simplify Output',
@@ -280,7 +280,7 @@ export const messageFields: INodeProperties[] = [
 		displayOptions: { show: { resource: ['message'], operation: ['create'] } },
 		default: {},
 		description:
-			'Prompt caching breakpoints — cached prefixes cost ~10% to read and do not count toward input-token rate limits. Order matters: tools → system → messages. Prefixes below the model minimum (512–4096 tokens) are silently not cached.',
+			'Prompt caching breakpoints. Cached prefixes cost 10% or less of the input price to read and do not count toward input-token rate limits. Order matters: tools → system → messages. Prefixes below the model minimum (512 to 4096 tokens) are silently not cached.',
 		options: [
 			{
 				displayName: 'Cache Conversation',
@@ -289,7 +289,7 @@ export const messageFields: INodeProperties[] = [
 				options: CACHE_TTL_OPTIONS,
 				default: '5m',
 				description:
-					'Place a breakpoint on the last message, caching the whole conversation so far — ideal for chat memory loops',
+					'Place a breakpoint on the last message, caching the whole conversation so far. Ideal for chat memory loops.',
 			},
 			{
 				displayName: 'Cache System Prompt',
@@ -324,7 +324,7 @@ export const messageFields: INodeProperties[] = [
 				typeOptions: { minValue: 1024 },
 				default: 1024,
 				description:
-					'Thinking token budget, only used when Mode is "Legacy Budget". Must be at least 1024 and lower than Max Tokens. Only valid on Claude 4.6 and older models.',
+					'Thinking token budget, only used when Mode is "Legacy Budget". Must be at least 1024 and lower than Max Tokens. Only valid on Claude Opus 4.6, Sonnet 4.6, Haiku 4.5 and older models.',
 			},
 			{
 				displayName: 'Display',
@@ -334,12 +334,19 @@ export const messageFields: INodeProperties[] = [
 					{
 						name: 'Default',
 						value: 'default',
-						description: 'Model default — omitted on Opus 4.7+ and newer',
+						description:
+							'Model default: omitted on Claude 5 models and Opus 4.7 or newer, summarized on older models',
 					},
 					{
 						name: 'Omitted',
 						value: 'omitted',
 						description: 'Thinking happens but the blocks come back with empty text',
+					},
+					{
+						name: 'Progress Updates (Beta)',
+						value: 'updates',
+						description:
+							'Reasoning stays hidden, but the short progress updates that Fable models write between tool calls come back as text. Sends the thinking-display-updates-2026-08-18 beta header.',
 					},
 					{
 						name: 'Summarized',
@@ -348,7 +355,8 @@ export const messageFields: INodeProperties[] = [
 					},
 				],
 				default: 'default',
-				description: 'Visibility of the thinking blocks in the response (adaptive mode only)',
+				description:
+					'Visibility of the thinking blocks in the response (Adaptive and Legacy Budget modes only)',
 			},
 			{
 				displayName: 'Mode',
@@ -359,25 +367,31 @@ export const messageFields: INodeProperties[] = [
 						name: 'Adaptive',
 						value: 'adaptive',
 						description:
-							'Claude decides when and how much to think — recommended on Claude 4.6+ models',
+							'Claude decides when and how much to think. Recommended on Claude 4.6 and newer models.',
+					},
+					{
+						name: 'Between Tools',
+						value: 'betweenTools',
+						description:
+							'Turn off up-front thinking but keep short progress updates between tool calls. Claude Sonnet 5.5 only, at effort High or lower.',
 					},
 					{
 						name: 'Default (Model Behavior)',
 						value: 'default',
 						description:
-							'Do not send a thinking parameter — thinking is on for Opus 5 / Sonnet 5 / Fable 5, off for older models',
+							'Do not send a thinking parameter. Thinking is on for Claude 5 models (Fable, Opus, Sonnet, Haiku), off for older models.',
 					},
 					{
 						name: 'Disabled',
 						value: 'disabled',
 						description:
-							'Turn thinking off. Rejected by Fable 5, and by Opus 5 at effort Xhigh/Max.',
+							'Turn thinking off. Rejected by Fable 5.x, Opus 5.5 and Sonnet 5.5. Opus 5 and Haiku 5.5 accept it only at effort High or lower.',
 					},
 					{
 						name: 'Legacy Budget',
 						value: 'budget',
 						description:
-							'Fixed thinking token budget — only for Claude 4.6 and older models, rejected by newer ones',
+							'Fixed thinking token budget. Only for Claude 4.6 and older models. Newer models reject it.',
 					},
 				],
 				default: 'adaptive',
@@ -400,7 +414,7 @@ export const messageFields: INodeProperties[] = [
 				type: 'boolean',
 				default: false,
 				description:
-					'Whether to let Claude run Python and bash in a sandboxed container on Anthropic servers (Claude 4.5+ models). Generated files can be downloaded through the File resource.',
+					'Whether to let Claude run Python and bash in a sandboxed container on Anthropic servers (Claude 4.5 and newer models). Generated files can be downloaded through the File resource.',
 			},
 			{
 				displayName: 'Custom Tools (JSON)',
@@ -430,16 +444,30 @@ export const messageFields: INodeProperties[] = [
 				name: 'toolChoice',
 				type: 'options',
 				options: [
-					{ name: 'Any', value: 'any', description: 'Claude must use one of the tools' },
+					{
+						name: 'Any',
+						value: 'any',
+						description:
+							'Claude must use one of the tools. Rejected by Fable 5.1 and newer, Opus 5.5 and Sonnet 5.5.',
+					},
 					{ name: 'Auto', value: 'auto', description: 'Claude decides whether to use tools' },
 					{ name: 'None', value: 'none', description: 'Claude must not use tools' },
 					{
 						name: 'Specific Tool',
 						value: 'tool',
-						description: 'Claude must use the tool set in Forced Tool Name',
+						description:
+							'Claude must use the tool set in Forced Tool Name. Rejected by Fable 5.1 and newer, Opus 5.5 and Sonnet 5.5.',
 					},
 				],
 				default: 'auto',
+			},
+			{
+				displayName: 'Web Dynamic Filtering',
+				name: 'webDynamicFiltering',
+				type: 'boolean',
+				default: true,
+				description:
+					'Whether Claude may filter web search and web fetch results with code before they reach its context, which saves tokens. Turn it off for models without programmatic tool calling, such as Haiku 4.5, or for Zero Data Retention.',
 			},
 			{
 				displayName: 'Web Fetch',
@@ -447,7 +475,48 @@ export const messageFields: INodeProperties[] = [
 				type: 'boolean',
 				default: false,
 				description:
-					'Whether to let Claude fetch the full content of URLs already present in the conversation (Claude 4.6+ models)',
+					'Whether to let Claude fetch the full content of URLs already present in the conversation',
+			},
+			{
+				displayName: 'Web Fetch Allowed Domains',
+				name: 'webFetchAllowedDomains',
+				type: 'string',
+				default: '',
+				placeholder: 'e.g. example.com, docs.example.com',
+				description:
+					'Comma-separated list of the only domains Claude may fetch from. Cannot be combined with blocked domains (allowed wins).',
+			},
+			{
+				displayName: 'Web Fetch Blocked Domains',
+				name: 'webFetchBlockedDomains',
+				type: 'string',
+				default: '',
+				placeholder: 'e.g. private.example.com',
+				description: 'Comma-separated list of domains Claude must not fetch from',
+			},
+			{
+				displayName: 'Web Fetch Citations',
+				name: 'webFetchCitations',
+				type: 'boolean',
+				default: false,
+				description: 'Whether Claude should cite passages of the fetched pages in its answer',
+			},
+			{
+				displayName: 'Web Fetch Fresh Content',
+				name: 'webFetchFreshContent',
+				type: 'boolean',
+				default: false,
+				description:
+					'Whether to bypass the fetch cache and always load the live page. This adds latency, so use it only for content that changes often.',
+			},
+			{
+				displayName: 'Web Fetch Max Content Tokens',
+				name: 'webFetchMaxContentTokens',
+				type: 'number',
+				typeOptions: { minValue: 1 },
+				default: 100000,
+				description:
+					'Approximate token limit for the text of each fetched page. Longer content is truncated. Does not apply to PDFs.',
 			},
 			{
 				displayName: 'Web Fetch Max Uses',
@@ -463,7 +532,7 @@ export const messageFields: INodeProperties[] = [
 				type: 'boolean',
 				default: false,
 				description:
-					'Whether to let Claude search the web on Anthropic servers, with automatic citations (Claude 4.6+ models)',
+					'Whether to let Claude search the web on Anthropic servers, with automatic citations',
 			},
 			{
 				displayName: 'Web Search Allowed Domains',
@@ -505,7 +574,7 @@ export const messageFields: INodeProperties[] = [
 				name: 'effort',
 				type: 'options',
 				options: [
-					{ name: 'Default (High)', value: 'default' },
+					{ name: 'Default (Model Default)', value: 'default' },
 					{ name: 'High', value: 'high' },
 					{ name: 'Low', value: 'low' },
 					{ name: 'Max', value: 'max' },
@@ -514,7 +583,7 @@ export const messageFields: INodeProperties[] = [
 				],
 				default: 'default',
 				description:
-					'How many tokens Claude may spend thinking and answering — the scale is low, medium, high, xhigh, max. Xhigh needs Opus 4.7+ / Sonnet 5 / Fable 5; Max works on Opus 4.6+ and Sonnet 4.6+; Haiku 4.5 does not support effort at all.',
+					'How many tokens Claude may spend thinking and answering, on the scale low, medium, high, xhigh, max. The model default is high, or medium on Opus 5.5 and Haiku 5.5. Xhigh needs a Claude 5 model or Opus 4.7 and newer. Max also works on Opus 4.6 and Sonnet 4.6. Haiku 4.5 does not support effort.',
 			},
 			{
 				displayName: 'Structured Output Schema (JSON)',
@@ -540,7 +609,7 @@ export const messageFields: INodeProperties[] = [
 				name: 'betas',
 				type: 'string',
 				default: '',
-				placeholder: 'e.g. mcp-client-2025-11-20',
+				placeholder: 'e.g. task-budgets-2026-03-13',
 				description:
 					'Comma-separated anthropic-beta feature flags to send with the request, for beta features used through Request Body Overrides',
 			},
@@ -562,7 +631,24 @@ export const messageFields: INodeProperties[] = [
 					{ name: 'US', value: 'us' },
 				],
 				default: 'default',
-				description: 'Pin where inference runs, for data-residency requirements (Claude 4.6+)',
+				description:
+					'Pin where inference runs, for data-residency requirements. US-only inference costs 1.1x on models released after February 1, 2026.',
+			},
+			{
+				displayName: 'Refusal Fallback (Beta)',
+				name: 'refusalFallback',
+				type: 'options',
+				options: [
+					{
+						name: 'Default Routing',
+						value: 'default',
+						description: 'Retry a refused request on the fallback model that Anthropic recommends',
+					},
+					{ name: 'None', value: 'none' },
+				],
+				default: 'none',
+				description:
+					"Whether the API retries a request that the safety classifiers refused on another model, billed at that model's rates. Sends the server-side-fallback-2026-07-01 beta header. Not available on Haiku 5.5.",
 			},
 			{
 				displayName: 'Request Body Overrides (JSON)',
@@ -571,7 +657,7 @@ export const messageFields: INodeProperties[] = [
 				typeOptions: { rows: 4 },
 				default: '',
 				description:
-					'Object merged into the request body last (top-level keys overwrite). Escape hatch for API features without a dedicated field: mcp_servers, container, context_management, fallbacks, task budgets.',
+					'Object merged into the request body last (top-level keys overwrite). Escape hatch for API features without a dedicated field: mcp_servers, container, context_management, diagnostics, task budgets.',
 			},
 			{
 				displayName: 'Service Tier',
@@ -583,7 +669,24 @@ export const messageFields: INodeProperties[] = [
 					{ name: 'Standard Only', value: 'standard_only' },
 				],
 				default: 'default',
-				description: 'Which capacity tier to use for this request',
+				description:
+					'Which capacity tier to use for this request. Priority capacity is not available on most Claude 5 models.',
+			},
+			{
+				displayName: 'Speed',
+				name: 'speed',
+				type: 'options',
+				options: [
+					{
+						name: 'Fast',
+						value: 'fast',
+						description: 'Up to 2.5x more output tokens per second, at premium pricing',
+					},
+					{ name: 'Standard', value: 'standard' },
+				],
+				default: 'standard',
+				description:
+					'Inference speed. Fast mode works on Opus 5.5, Fable 5.2 and Mythos 5.2. Opus 5 also needs the fast-mode-2026-02-01 beta header.',
 			},
 			{
 				displayName: 'Stop Sequences',
@@ -600,7 +703,7 @@ export const messageFields: INodeProperties[] = [
 				typeOptions: { minValue: 0, maxValue: 1, numberPrecision: 2 },
 				default: 1,
 				description:
-					'Randomness of the response, 0–1. Removed on Opus 5 / Opus 4.8 / Opus 4.7 / Sonnet 5 / Fable 5 (sending it there returns a 400). On Claude 4 models do not combine with Top P.',
+					'Randomness of the response, from 0 to 1. Fable models and Opus 4.7 or newer reject it. Sonnet 5, Sonnet 5.5 and Haiku 5.5 reject any value except the default. On Claude 4 models do not combine with Top P.',
 			},
 			{
 				displayName: 'Timeout (Ms)',

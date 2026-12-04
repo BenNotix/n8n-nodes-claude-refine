@@ -30,7 +30,7 @@ export const batchOperations: INodeProperties[] = [
 			{
 				name: 'Get',
 				value: 'get',
-				description: 'Get a batch and its processing status — poll until it is "ended"',
+				description: 'Get a batch and its processing status. Poll until it is "ended".',
 				action: 'Get a batch',
 			},
 			{
@@ -83,7 +83,7 @@ export const batchFields: INodeProperties[] = [
 		},
 		default: '=item-{{ $itemIndex }}',
 		description:
-			'Unique identifier of the request inside the batch (1–64 characters: letters, digits, _ and -). Results come back in any order — match them by this ID.',
+			'Unique identifier of the request inside the batch (1 to 64 characters: letters, digits, _ and -). Results come back in any order, so match them by this ID.',
 	},
 	{
 		displayName: 'Model Name or ID',
@@ -107,7 +107,7 @@ export const batchFields: INodeProperties[] = [
 			show: { resource: ['batch'], operation: ['create'], requestsSource: ['items'] },
 		},
 		default: '',
-		description: 'The user message of this request — use expressions to vary it per item',
+		description: 'The user message of this request. Use expressions to vary it per item.',
 	},
 	{
 		displayName: 'System Prompt',
@@ -139,7 +139,7 @@ export const batchFields: INodeProperties[] = [
 		},
 		default: '',
 		description:
-			'Object merged into the params of each request (top-level keys overwrite) — thinking, tools, output_config, cache_control-annotated system blocks…',
+			'Object merged into the params of each request (top-level keys overwrite): thinking, tools, output_config, cache_control-annotated system blocks…',
 	},
 	{
 		displayName: 'Requests (JSON)',
@@ -150,9 +150,9 @@ export const batchFields: INodeProperties[] = [
 			show: { resource: ['batch'], operation: ['create'], requestsSource: ['json'] },
 		},
 		default:
-			'[\n\t{\n\t\t"custom_id": "item-1",\n\t\t"params": {\n\t\t\t"model": "claude-sonnet-4-6",\n\t\t\t"max_tokens": 1024,\n\t\t\t"messages": [{ "role": "user", "content": "" }]\n\t\t}\n\t}\n]',
+			'[\n\t{\n\t\t"custom_id": "item-1",\n\t\t"params": {\n\t\t\t"model": "claude-sonnet-5-5",\n\t\t\t"max_tokens": 1024,\n\t\t\t"messages": [{ "role": "user", "content": "" }]\n\t\t}\n\t}\n]',
 		description:
-			'Full requests array — each entry needs a unique custom_id and the params of a /v1/messages call',
+			'Full requests array. Each entry needs a unique custom_id and the params of a /v1/messages call.',
 	},
 	// ----------------------------------------
 	//   batch: cancel / delete / get / getResults

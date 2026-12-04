@@ -15,7 +15,7 @@ import type { CacheTtl } from '../ClaudeRefine/GenericFunctions';
 import {
 	cacheControlFor,
 	claudeApiRequest,
-	FILES_API_BETA,
+	SERVER_SIDE_FALLBACK_BETA,
 } from '../ClaudeRefine/GenericFunctions';
 
 export interface ClaudeChatModelSettings {
@@ -23,6 +23,10 @@ export interface ClaudeChatModelSettings {
 	/** Prebuilt `thinking` request parameter, or undefined for the model default. */
 	thinking?: IDataObject;
 	effort?: string;
+	/** 'fast' turns on fast mode; undefined keeps the standard speed. */
+	speed?: 'fast';
+	/** Retry refused requests on Anthropic's recommended fallback model. */
+	refusalFallback?: boolean;
 	systemTtl?: CacheTtl;
 	toolsTtl?: CacheTtl;
 	conversationTtl?: CacheTtl;
@@ -120,7 +124,7 @@ function sdkContentFrom(blocks: IDataObject[]): MessageContent[] {
 			}
 			case 'tool_use':
 				// MUST be a tool-call part: the adapter lifts these into
-				// AIMessage.tool_calls — anything else and the agent sees no tool call
+				// AIMessage.tool_calls. Anything else and the agent sees no tool call.
 				content.push({
 					type: 'tool-call',
 					toolCallId: block.id as string,
@@ -133,14 +137,14 @@ function sdkContentFrom(blocks: IDataObject[]): MessageContent[] {
 				// converters round-trip provider blocks losslessly but strip
 				// providerMetadata from reasoning parts, and without its signature a
 				// thinking block cannot be replayed (400 on tool-use turns when
-				// thinking is enabled). The extra reasoning part is display-only —
-				// carrying no signature it is never rendered back into a request.
+				// thinking is enabled). The extra reasoning part is display-only:
+				// carrying no signature, it is never rendered back into a request.
 				content.push({ type: 'provider', value: block as Record<string, unknown> });
 				content.push({ type: 'reasoning', text: (block.thinking as string) ?? '' });
 				break;
 			default:
-				// redacted_thinking, server tool use/results, container uploads… kept
-				// verbatim so replayed history stays intact
+				// redacted_thinking, server tool use/results, fallback markers,
+				// container uploads… kept verbatim so replayed history stays intact
 				content.push({ type: 'provider', value: block as Record<string, unknown> });
 		}
 	}
@@ -161,7 +165,7 @@ function toolUseBlockFrom(part: MessageContent, fallbackId: string): IDataObject
 		}
 	}
 	// n8n's agent step reconstruction (buildSteps) injects the tool call's own
-	// id into the replayed args object — strip that pollution before replay
+	// id into the replayed args object. Strip that pollution before replay.
 	if (input.id === part.toolCallId) {
 		delete input.id;
 	}
@@ -212,7 +216,8 @@ function completedBlock(state: StreamedBlockState): IDataObject {
 			return { ...state.raw, input };
 		}
 		default:
-			// redacted_thinking, server tool results… arrive complete at block start
+			// redacted_thinking, server tool results, fallback markers… arrive
+			// complete at block start
 			return state.raw;
 	}
 }
@@ -221,7 +226,7 @@ function completedBlock(state: StreamedBlockState): IDataObject {
  * Claude chat model on the n8n AI-node SDK: converts the SDK's normalized
  * messages/tools into Anthropic Messages API requests built by this package's
  * own request layer, with block-level prompt caching, extended thinking and
- * effort — no LangChain dependency.
+ * effort. It has no LangChain dependency.
  */
 export class ClaudeChatModel extends BaseChatModel {
 	constructor(
@@ -234,10 +239,7 @@ export class ClaudeChatModel extends BaseChatModel {
 	}
 
 	/** Convert one SDK file part into an Anthropic image/document block. */
-	private fileBlockFrom(
-		part: Extract<MessageContent, { type: 'file' }>,
-		betas: Set<string>,
-	): IDataObject {
+	private fileBlockFrom(part: Extract<MessageContent, { type: 'file' }>): IDataObject {
 		const metadata = (part.providerMetadata ?? {}) as IDataObject;
 		let mediaType = part.mediaType;
 		let base64Data: string | undefined;
@@ -246,7 +248,7 @@ export class ClaudeChatModel extends BaseChatModel {
 
 		if (typeof metadata.url === 'string' && fileId === undefined) {
 			if (metadata.url.startsWith('data:')) {
-				// The Anthropic URL source only accepts http(s) — unpack data URLs
+				// The Anthropic URL source only accepts http(s), so unpack data URLs
 				const match = /^data:([^;,]*)(;base64)?,(.*)$/.exec(metadata.url);
 				if (!match) {
 					throw new NodeOperationError(
@@ -281,7 +283,6 @@ export class ClaudeChatModel extends BaseChatModel {
 			source = { type: 'url', url };
 		} else if (fileId !== undefined) {
 			source = { type: 'file', file_id: fileId };
-			betas.add(FILES_API_BETA);
 		} else if (blockType === 'document' && mediaType?.startsWith('text/')) {
 			source = {
 				type: 'text',
@@ -291,7 +292,7 @@ export class ClaudeChatModel extends BaseChatModel {
 		} else if (blockType === 'document' && mediaType !== 'application/pdf') {
 			throw new NodeOperationError(
 				this.ctx.getNode(),
-				`Unsupported document media type "${mediaType ?? 'unknown'}" — documents must be PDF or plain text`,
+				`Unsupported document media type "${mediaType ?? 'unknown'}". Documents must be PDF or plain text.`,
 			);
 		} else {
 			source = { type: 'base64', media_type: mediaType!, data: base64Data! };
@@ -300,11 +301,7 @@ export class ClaudeChatModel extends BaseChatModel {
 	}
 
 	/** Convert SDK content parts to Anthropic content blocks for one message. */
-	private toAnthropicBlocks(
-		content: MessageContent[],
-		betas: Set<string>,
-		messageIndex: number,
-	): IDataObject[] {
+	private toAnthropicBlocks(content: MessageContent[], messageIndex: number): IDataObject[] {
 		const blocks: IDataObject[] = [];
 		for (const [partIndex, part] of content.entries()) {
 			switch (part.type) {
@@ -320,8 +317,8 @@ export class ClaudeChatModel extends BaseChatModel {
 					} else if (typeof metadata.signature === 'string') {
 						blocks.push({ type: 'thinking', thinking: part.text, signature: metadata.signature });
 					}
-					// Reasoning without a signature cannot be replayed — dropped (the
-					// replayable copy travels as a provider part, see sdkContentFrom)
+					// Reasoning without a signature cannot be replayed, so it is dropped
+					// (the replayable copy travels as a provider part, see sdkContentFrom)
 					break;
 				}
 				case 'tool-call': {
@@ -341,7 +338,7 @@ export class ClaudeChatModel extends BaseChatModel {
 					});
 					break;
 				case 'file':
-					blocks.push(this.fileBlockFrom(part, betas));
+					blocks.push(this.fileBlockFrom(part));
 					break;
 				case 'provider':
 					blocks.push(part.value as IDataObject);
@@ -371,7 +368,7 @@ export class ClaudeChatModel extends BaseChatModel {
 				}
 				continue;
 			}
-			const blocks = this.toAnthropicBlocks(message.content, betas, index);
+			const blocks = this.toAnthropicBlocks(message.content, index);
 			if (blocks.length === 0) {
 				continue;
 			}
@@ -420,7 +417,7 @@ export class ClaudeChatModel extends BaseChatModel {
 				}
 				tools.push(definition);
 			} else {
-				// Provider tools pass through — args must carry the server tool's type
+				// Provider tools pass through; args must carry the server tool's type
 				tools.push({ name: tool.name, ...((tool.args ?? {}) as IDataObject) });
 			}
 		}
@@ -449,6 +446,13 @@ export class ClaudeChatModel extends BaseChatModel {
 		}
 		if (this.settings.effort !== undefined) {
 			body.output_config = { effort: this.settings.effort };
+		}
+		if (this.settings.speed !== undefined) {
+			body.speed = this.settings.speed;
+		}
+		if (this.settings.refusalFallback === true) {
+			body.fallbacks = 'default';
+			betas.add(SERVER_SIDE_FALLBACK_BETA);
 		}
 		if (this.settings.requestOverrides !== undefined) {
 			Object.assign(body, this.settings.requestOverrides);
@@ -573,7 +577,7 @@ export class ClaudeChatModel extends BaseChatModel {
 							signature: '',
 							partialJson: '',
 						});
-						// tool_use: no chunk yet — the whole call is emitted once complete
+						// tool_use: no chunk yet. The whole call is emitted once complete
 						// (an early id+name chunk already LOOKS like a finished tool call
 						// with empty args to per-chunk consumers such as the AI Agent)
 						break;
@@ -601,7 +605,7 @@ export class ClaudeChatModel extends BaseChatModel {
 							if (state !== undefined) {
 								state.partialJson += (delta.partial_json as string) ?? '';
 							}
-							// Accumulated only — the complete call is emitted at block stop
+							// Accumulated only: the complete call is emitted at block stop
 						}
 						break;
 					}
@@ -612,11 +616,10 @@ export class ClaudeChatModel extends BaseChatModel {
 						}
 						if (state.type === 'tool_use') {
 							// One complete chunk per tool call: it parses correctly for
-							// per-chunk consumers (the AI Agent) AND for stream concat —
-							// LangChain keeps complete chunks with distinct ids separate,
-							// so parallel tool calls survive despite the adapter's fixed
-							// chunk index. Only client tool_use blocks become agent tool
-							// calls; server_tool_use / mcp_tool_use run on Anthropic's side.
+							// per-chunk consumers (the AI Agent) AND for stream concat,
+							// where each tool call id gets its own chunk index. Only client
+							// tool_use blocks become agent tool calls; server_tool_use /
+							// mcp_tool_use run on Anthropic's side.
 							yield {
 								type: 'tool-call-delta',
 								id: state.raw.id as string,

@@ -12,7 +12,7 @@ export const customOperations: INodeProperties[] = [
 				name: 'Make Request',
 				value: 'makeRequest',
 				description:
-					'Call any Anthropic API endpoint with the node credential — for endpoints without a dedicated operation (skills, usage, admin…)',
+					'Call any Anthropic API endpoint with the node credential, for endpoints without a dedicated operation (skills, usage, admin…)',
 				action: 'Make a custom API request',
 			},
 		],
@@ -68,7 +68,7 @@ export const customFields: INodeProperties[] = [
 		type: 'string',
 		displayOptions: { show: { resource: ['custom'] } },
 		default: '',
-		placeholder: 'e.g. skills-2025-10-02',
+		placeholder: 'e.g. message-threads-2026-08-12',
 		description: 'Comma-separated anthropic-beta feature flags to send with the request',
 	},
 	{

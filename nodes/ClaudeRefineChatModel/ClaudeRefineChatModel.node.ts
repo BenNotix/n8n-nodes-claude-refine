@@ -13,8 +13,12 @@ import { NodeConnectionTypes } from 'n8n-workflow';
 
 import type { ClaudeChatModelSettings } from './ClaudeChatModel';
 import { ClaudeChatModel } from './ClaudeChatModel';
-import type { CacheTtl } from '../ClaudeRefine/GenericFunctions';
-import { claudeApiRequestAllItems, parseJsonParameter } from '../ClaudeRefine/GenericFunctions';
+import type { CacheTtl, ThinkingDisplay, ThinkingMode } from '../ClaudeRefine/GenericFunctions';
+import {
+	buildThinkingConfig,
+	claudeApiRequestAllItems,
+	parseJsonParameter,
+} from '../ClaudeRefine/GenericFunctions';
 
 const CACHE_TTL_OPTIONS = [
 	{ name: '1 Hour', value: '1h', description: 'Ephemeral cache with a 1-hour time to live' },
@@ -27,10 +31,12 @@ interface ChatModelOptions {
 	temperature?: number;
 	topP?: number;
 	topK?: number;
-	thinkingMode?: 'default' | 'adaptive' | 'disabled' | 'budget';
+	thinkingMode?: ThinkingMode;
 	thinkingBudget?: number;
-	thinkingDisplay?: 'default' | 'summarized' | 'omitted';
+	thinkingDisplay?: ThinkingDisplay;
 	effort?: string;
+	speed?: string;
+	refusalFallback?: string;
 	betas?: string;
 	timeout?: number;
 	requestOverridesJson?: string;
@@ -48,7 +54,7 @@ export class ClaudeRefineChatModel implements INodeType {
 		version: 1,
 		subtitle: '={{$parameter["model"]}}',
 		description:
-			'Claude chat model for AI Agents and chains, with block-level prompt caching, extended thinking and effort control',
+			'Claude chat model for AI Agents and chains, with block-level prompt caching, extended thinking, effort control and fast mode',
 		defaults: {
 			name: 'Claude Refine Chat Model',
 		},
@@ -92,7 +98,7 @@ export class ClaudeRefineChatModel implements INodeType {
 				placeholder: 'Add Cache Breakpoint',
 				default: {},
 				description:
-					'Prompt caching breakpoints, re-applied on every model call of the agent loop — cached prefixes cost ~10% to read and do not count toward input-token rate limits',
+					'Prompt caching breakpoints, re-applied on every model call of the agent loop. Cached prefixes cost 10% or less of the input price to read and do not count toward input-token rate limits.',
 				options: [
 					{
 						displayName: 'Cache Conversation',
@@ -101,7 +107,7 @@ export class ClaudeRefineChatModel implements INodeType {
 						options: CACHE_TTL_OPTIONS,
 						default: '5m',
 						description:
-							'Place a breakpoint on the last message of every call, so each agent step re-reads the previous steps from cache — the biggest saving for tool-using agents',
+							'Place a breakpoint on the last message of every call, so each agent step re-reads the previous steps from cache. This is the biggest saving for tool-using agents.',
 					},
 					{
 						displayName: 'Cache System Prompt',
@@ -133,7 +139,7 @@ export class ClaudeRefineChatModel implements INodeType {
 						name: 'betas',
 						type: 'string',
 						default: '',
-						placeholder: 'e.g. mcp-client-2025-11-20',
+						placeholder: 'e.g. task-budgets-2026-03-13',
 						description:
 							'Comma-separated anthropic-beta feature flags to send with every request of this model',
 					},
@@ -142,7 +148,7 @@ export class ClaudeRefineChatModel implements INodeType {
 						name: 'effort',
 						type: 'options',
 						options: [
-							{ name: 'Default (High)', value: 'default' },
+							{ name: 'Default (Model Default)', value: 'default' },
 							{ name: 'High', value: 'high' },
 							{ name: 'Low', value: 'low' },
 							{ name: 'Max', value: 'max' },
@@ -151,7 +157,7 @@ export class ClaudeRefineChatModel implements INodeType {
 						],
 						default: 'default',
 						description:
-							'How many tokens Claude may spend thinking and answering — the scale is low, medium, high, xhigh, max. Xhigh needs Opus 4.7+ / Sonnet 5 / Fable 5; Haiku 4.5 does not support effort at all.',
+							'How many tokens Claude may spend thinking and answering, on the scale low, medium, high, xhigh, max. The model default is high, or medium on Opus 5.5 and Haiku 5.5. Xhigh needs a Claude 5 model or Opus 4.7 and newer. Haiku 4.5 does not support effort.',
 					},
 					{
 						displayName: 'Max Tokens',
@@ -162,13 +168,46 @@ export class ClaudeRefineChatModel implements INodeType {
 						description: 'Hard cap on generated tokens per model call (thinking + text combined)',
 					},
 					{
+						displayName: 'Refusal Fallback (Beta)',
+						name: 'refusalFallback',
+						type: 'options',
+						options: [
+							{
+								name: 'Default Routing',
+								value: 'default',
+								description:
+									'Retry a refused request on the fallback model that Anthropic recommends',
+							},
+							{ name: 'None', value: 'none' },
+						],
+						default: 'none',
+						description:
+							"Whether the API retries a request that the safety classifiers refused on another model, billed at that model's rates. Sends the server-side-fallback-2026-07-01 beta header. Not available on Haiku 5.5.",
+					},
+					{
 						displayName: 'Request Body Overrides (JSON)',
 						name: 'requestOverridesJson',
 						type: 'json',
 						typeOptions: { rows: 4 },
 						default: '',
 						description:
-							'Object merged into every request body last (top-level keys overwrite) — escape hatch for API features without a dedicated field',
+							'Object merged into every request body last (top-level keys overwrite). Escape hatch for API features without a dedicated field.',
+					},
+					{
+						displayName: 'Speed',
+						name: 'speed',
+						type: 'options',
+						options: [
+							{
+								name: 'Fast',
+								value: 'fast',
+								description: 'Up to 2.5x more output tokens per second, at premium pricing',
+							},
+							{ name: 'Standard', value: 'standard' },
+						],
+						default: 'standard',
+						description:
+							'Inference speed. Fast mode works on Opus 5.5, Fable 5.2 and Mythos 5.2. Opus 5 also needs the fast-mode-2026-02-01 beta header.',
 					},
 					{
 						displayName: 'Temperature',
@@ -177,7 +216,7 @@ export class ClaudeRefineChatModel implements INodeType {
 						typeOptions: { minValue: 0, maxValue: 1, numberPrecision: 2 },
 						default: 1,
 						description:
-							'Randomness of the response, 0–1. Removed on Opus 5 / Opus 4.8 / Opus 4.7 / Sonnet 5 / Fable 5 (sending it there returns a 400).',
+							'Randomness of the response, from 0 to 1. Fable models and Opus 4.7 or newer reject it. Sonnet 5, Sonnet 5.5 and Haiku 5.5 reject any value except the default.',
 					},
 					{
 						displayName: 'Thinking Budget (Legacy)',
@@ -186,7 +225,7 @@ export class ClaudeRefineChatModel implements INodeType {
 						typeOptions: { minValue: 1024 },
 						default: 1024,
 						description:
-							'Thinking token budget, only used when Thinking Mode is "Legacy Budget". Claude 4.6 and older models only.',
+							'Thinking token budget, only used when Thinking Mode is "Legacy Budget". Claude Opus 4.6, Sonnet 4.6, Haiku 4.5 and older models only.',
 					},
 					{
 						displayName: 'Thinking Display',
@@ -195,10 +234,17 @@ export class ClaudeRefineChatModel implements INodeType {
 						options: [
 							{ name: 'Default', value: 'default' },
 							{ name: 'Omitted', value: 'omitted' },
+							{
+								name: 'Progress Updates (Beta)',
+								value: 'updates',
+								description:
+									'Reasoning stays hidden, but the short progress updates that Fable models write between tool calls come back as text. Sends the thinking-display-updates-2026-08-18 beta header.',
+							},
 							{ name: 'Summarized', value: 'summarized' },
 						],
 						default: 'default',
-						description: 'Visibility of the thinking blocks in responses (adaptive mode only)',
+						description:
+							'Visibility of the thinking blocks in responses (Adaptive and Legacy Budget modes only)',
 					},
 					{
 						displayName: 'Thinking Mode',
@@ -208,23 +254,31 @@ export class ClaudeRefineChatModel implements INodeType {
 							{
 								name: 'Adaptive',
 								value: 'adaptive',
-								description: 'Claude decides when and how much to think (Claude 4.6+ models)',
+								description:
+									'Claude decides when and how much to think (Claude 4.6 and newer models)',
+							},
+							{
+								name: 'Between Tools',
+								value: 'betweenTools',
+								description:
+									'Turn off up-front thinking but keep short progress updates between tool calls. Claude Sonnet 5.5 only, at effort High or lower.',
 							},
 							{
 								name: 'Default (Model Behavior)',
 								value: 'default',
 								description:
-									'Do not send a thinking parameter — thinking is on for Opus 5 / Sonnet 5 / Fable 5, off for older models',
+									'Do not send a thinking parameter. Thinking is on for Claude 5 models (Fable, Opus, Sonnet, Haiku), off for older models.',
 							},
 							{
 								name: 'Disabled',
 								value: 'disabled',
-								description: 'Turn thinking off — rejected by Fable 5',
+								description:
+									'Turn thinking off. Rejected by Fable 5.x, Opus 5.5 and Sonnet 5.5. Opus 5 and Haiku 5.5 accept it only at effort High or lower.',
 							},
 							{
 								name: 'Legacy Budget',
 								value: 'budget',
-								description: 'Fixed thinking token budget — Claude 4.6 and older models only',
+								description: 'Fixed thinking token budget. Claude 4.6 and older models only.',
 							},
 						],
 						default: 'default',
@@ -244,7 +298,7 @@ export class ClaudeRefineChatModel implements INodeType {
 						typeOptions: { minValue: 1 },
 						default: 40,
 						description:
-							'Sample only from the top K options per token — same model restrictions as Temperature',
+							'Sample only from the top K options per token. Same model restrictions as Temperature.',
 					},
 					{
 						displayName: 'Top P',
@@ -252,7 +306,7 @@ export class ClaudeRefineChatModel implements INodeType {
 						type: 'number',
 						typeOptions: { minValue: 0, maxValue: 1, numberPrecision: 3 },
 						default: 0.999,
-						description: 'Nucleus sampling threshold — same model restrictions as Temperature',
+						description: 'Nucleus sampling threshold. Same model restrictions as Temperature.',
 					},
 				],
 			},
@@ -282,30 +336,29 @@ export class ClaudeRefineChatModel implements INodeType {
 		};
 		const options = this.getNodeParameter('options', itemIndex, {}) as ChatModelOptions;
 
-		let thinking: IDataObject | undefined;
-		if (options.thinkingMode === 'adaptive') {
-			thinking = { type: 'adaptive' };
-			if (options.thinkingDisplay !== undefined && options.thinkingDisplay !== 'default') {
-				thinking.display = options.thinkingDisplay;
-			}
-		} else if (options.thinkingMode === 'disabled') {
-			thinking = { type: 'disabled' };
-		} else if (options.thinkingMode === 'budget') {
-			thinking = { type: 'enabled', budget_tokens: options.thinkingBudget ?? 1024 };
-		}
+		const { thinking, betas: thinkingBetas } = buildThinkingConfig(
+			options.thinkingMode,
+			options.thinkingDisplay,
+			options.thinkingBudget,
+		);
 
 		const settings: ClaudeChatModelSettings = {
 			maxTokens: options.maxTokens ?? 4096,
 			thinking,
 			effort:
 				options.effort !== undefined && options.effort !== 'default' ? options.effort : undefined,
+			speed: options.speed === 'fast' ? 'fast' : undefined,
+			refusalFallback: options.refusalFallback === 'default',
 			systemTtl: caching.systemTtl,
 			toolsTtl: caching.toolsTtl,
 			conversationTtl: caching.conversationTtl,
-			betas: (options.betas ?? '')
-				.split(',')
-				.map((beta) => beta.trim())
-				.filter(Boolean),
+			betas: [
+				...(options.betas ?? '')
+					.split(',')
+					.map((beta) => beta.trim())
+					.filter(Boolean),
+				...thinkingBetas,
+			],
 			requestOverrides: parseJsonParameter.call(
 				this,
 				options.requestOverridesJson,

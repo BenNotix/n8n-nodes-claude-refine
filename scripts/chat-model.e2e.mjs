@@ -4,8 +4,8 @@
  * models with) and canned Anthropic API responses.
  *
  * These exist because type-checking and linting cannot catch contract bugs in
- * the SDK -> LangChain conversion — e.g. a tool_use block that stops becoming
- * an AIMessage.tool_calls entry silently breaks every tool-using agent.
+ * the SDK -> LangChain conversion. For example, a tool_use block that stops
+ * becoming an AIMessage.tool_calls entry silently breaks every tool-using agent.
  *
  * Run with: npm test (requires a prior npm run build)
  */
@@ -13,6 +13,9 @@ import { createRequire } from 'node:module';
 
 const require = createRequire(new URL('..', import.meta.url));
 const { ClaudeChatModel } = require('./dist/nodes/ClaudeRefineChatModel/ClaudeChatModel.js');
+const {
+	ClaudeRefineChatModel,
+} = require('./dist/nodes/ClaudeRefineChatModel/ClaudeRefineChatModel.node.js');
 const {
 	LangchainChatModelAdapter,
 } = require('@n8n/ai-utilities/dist/cjs/adapters/langchain-chat-model.js');
@@ -24,7 +27,7 @@ function check(label, condition, detail) {
 		console.log(`  ✅ ${label}`);
 	} else {
 		failures++;
-		console.error(`  ❌ ${label}${detail !== undefined ? ` — ${detail}` : ''}`);
+		console.error(`  ❌ ${label}${detail !== undefined ? `: ${detail}` : ''}`);
 	}
 }
 
@@ -58,7 +61,7 @@ const SEARCH_TOOL = {
 };
 
 function makeModel(ctx, settings = {}) {
-	return new ClaudeChatModel(ctx, 'claude-sonnet-4-6', { maxTokens: 4096, betas: [], ...settings });
+	return new ClaudeChatModel(ctx, 'claude-sonnet-5-5', { maxTokens: 4096, betas: [], ...settings });
 }
 
 // ---------------------------------------------------------------------------
@@ -69,7 +72,7 @@ console.log('1. generate: text-only response');
 			id: 'msg_1',
 			content: [{ type: 'text', text: 'PONG' }],
 			stop_reason: 'end_turn',
-			model: 'claude-sonnet-4-6',
+			model: 'claude-sonnet-5-5',
 			usage: { input_tokens: 10, output_tokens: 2 },
 		},
 	]);
@@ -96,7 +99,7 @@ console.log('2. generate: tool_use becomes AIMessage.tool_calls (v1.1.0 regressi
 				{ type: 'tool_use', id: 'toolu_123', name: 'search_projects', input: { query: 'furious' } },
 			],
 			stop_reason: 'tool_use',
-			model: 'claude-sonnet-4-6',
+			model: 'claude-sonnet-5-5',
 			usage: { input_tokens: 9078, output_tokens: 100 },
 		},
 	]);
@@ -122,7 +125,7 @@ console.log('3. generate: parallel tool calls');
 				{ type: 'tool_use', id: 'toolu_b', name: 'search_projects', input: { query: 'b' } },
 			],
 			stop_reason: 'tool_use',
-			model: 'claude-sonnet-4-6',
+			model: 'claude-sonnet-5-5',
 			usage: { input_tokens: 10, output_tokens: 20 },
 		},
 	]);
@@ -142,14 +145,14 @@ console.log('4. full agent turn: thinking replay + tool_result + caching');
 				{ type: 'tool_use', id: 'toolu_x', name: 'search_projects', input: { query: 'q' } },
 			],
 			stop_reason: 'tool_use',
-			model: 'claude-sonnet-4-6',
+			model: 'claude-sonnet-5-5',
 			usage: { input_tokens: 100, output_tokens: 50 },
 		},
 		{
 			id: 'msg_4b',
 			content: [{ type: 'text', text: 'Done.' }],
 			stop_reason: 'end_turn',
-			model: 'claude-sonnet-4-6',
+			model: 'claude-sonnet-5-5',
 			usage: { input_tokens: 200, output_tokens: 5, cache_read_input_tokens: 90 },
 		},
 	]);
@@ -240,15 +243,15 @@ console.log('5. streaming: text + single tool call');
 
 	let assembled;
 	let emptyArgsToolCallSeen = false;
-	for await (const chunk of bound._streamResponseChunks([new HumanMessage('go')], {})) {
+	for await (const chunk of await bound.stream([new HumanMessage('go')])) {
 		// Regression for the Agent v3 streaming bug: a per-chunk consumer must
 		// never see a tool call whose args are still empty
-		for (const toolCall of chunk.message.tool_calls ?? []) {
+		for (const toolCall of chunk.tool_calls ?? []) {
 			if (Object.keys(toolCall.args ?? {}).length === 0) {
 				emptyArgsToolCallSeen = true;
 			}
 		}
-		assembled = assembled === undefined ? chunk.message : assembled.concat(chunk.message);
+		assembled = assembled === undefined ? chunk : assembled.concat(chunk);
 	}
 	const chunks = assembled?.tool_call_chunks ?? [];
 	check('no intermediate chunk exposes an empty-args tool call', !emptyArgsToolCallSeen);
@@ -298,8 +301,8 @@ console.log('5c. streaming: parallel tool calls survive');
 	const adapter = new LangchainChatModelAdapter(makeModel(ctx), undefined);
 	const bound = adapter.bindTools([SEARCH_TOOL]);
 	let assembled;
-	for await (const chunk of bound._streamResponseChunks([new HumanMessage('both')], {})) {
-		assembled = assembled === undefined ? chunk.message : assembled.concat(chunk.message);
+	for await (const chunk of await bound.stream([new HumanMessage('both')])) {
+		assembled = assembled === undefined ? chunk : assembled.concat(chunk);
 	}
 	const toolCalls = assembled?.tool_calls ?? [];
 	check('two parallel streamed tool calls', toolCalls.length === 2, JSON.stringify(toolCalls));
@@ -322,7 +325,7 @@ console.log("4b. replay: n8n buildSteps' spurious id inside tool args is strippe
 			id: 'msg_4c',
 			content: [{ type: 'text', text: 'ok' }],
 			stop_reason: 'end_turn',
-			model: 'claude-sonnet-4-6',
+			model: 'claude-sonnet-5-5',
 			usage: { input_tokens: 1, output_tokens: 1 },
 		},
 	]);
@@ -381,8 +384,8 @@ console.log('5b. streaming: thinking block is rebuilt with its signature for rep
 	const ctx = makeCtx([() => fakeStream()]);
 	const adapter = new LangchainChatModelAdapter(makeModel(ctx), undefined);
 	let assembled;
-	for await (const chunk of adapter._streamResponseChunks([new HumanMessage('hi')], {})) {
-		assembled = assembled === undefined ? chunk.message : assembled.concat(chunk.message);
+	for await (const chunk of await adapter.stream([new HumanMessage('hi')])) {
+		assembled = assembled === undefined ? chunk : assembled.concat(chunk);
 	}
 	const nonStandard = (assembled?.content ?? []).find?.((b) => b.type === 'non_standard');
 	check(
@@ -405,14 +408,14 @@ console.log('6. generate: pause_turn is resumed transparently');
 				{ type: 'server_tool_use', id: 'srvtoolu_1', name: 'web_search', input: { query: 'x' } },
 			],
 			stop_reason: 'pause_turn',
-			model: 'claude-sonnet-4-6',
+			model: 'claude-sonnet-5-5',
 			usage: { input_tokens: 10, output_tokens: 5 },
 		},
 		{
 			id: 'msg_6b',
 			content: [{ type: 'text', text: 'Answer.' }],
 			stop_reason: 'end_turn',
-			model: 'claude-sonnet-4-6',
+			model: 'claude-sonnet-5-5',
 			usage: { input_tokens: 20, output_tokens: 7 },
 		},
 	]);
@@ -422,6 +425,206 @@ console.log('6. generate: pause_turn is resumed transparently');
 	check('paused turn replayed verbatim', ctx.requests[1].body.messages.at(-1)?.role === 'assistant');
 	check('final text returned', result.text === 'Answer.');
 	check('usage summed across resumes', result.usage_metadata?.input_tokens === 30);
+}
+
+// ---------------------------------------------------------------------------
+/** Run the node's supplyData with the given parameters; returns the inner model. */
+async function supplyChatModel(ctx, parameters) {
+	ctx.getNodeParameter = (name, _itemIndex, fallback) => parameters[name] ?? fallback;
+	const supplied = await new ClaudeRefineChatModel().supplyData.call(ctx, 0);
+	return supplied.response.chatModel;
+}
+
+function betaHeader(request) {
+	return request.headers?.['anthropic-beta'] ?? '';
+}
+
+const TEXT_REPLY = {
+	id: 'msg_opt',
+	content: [{ type: 'text', text: 'ok' }],
+	stop_reason: 'end_turn',
+	model: 'claude-sonnet-5-5',
+	usage: { input_tokens: 3, output_tokens: 1, speed: 'fast' },
+};
+
+console.log('7. supplyData: speed, refusal fallback, effort and between_tools thinking');
+{
+	const ctx = makeCtx([{ ...TEXT_REPLY }]);
+	const model = await supplyChatModel(ctx, {
+		model: 'claude-sonnet-5-5',
+		options: {
+			speed: 'fast',
+			refusalFallback: 'default',
+			effort: 'low',
+			thinkingMode: 'betweenTools',
+			thinkingDisplay: 'summarized',
+		},
+	});
+	await new LangchainChatModelAdapter(model, undefined).invoke([new HumanMessage('hi')]);
+	const request = ctx.requests[0];
+	check('speed: "fast" sent', request.body.speed === 'fast', JSON.stringify(request.body.speed));
+	check('fallbacks: "default" sent', request.body.fallbacks === 'default');
+	check(
+		'server-side fallback beta header sent',
+		betaHeader(request).split(',').includes('server-side-fallback-2026-07-01'),
+		betaHeader(request),
+	);
+	check(
+		'between_tools thinking sent without display',
+		JSON.stringify(request.body.thinking) === '{"type":"between_tools"}',
+		JSON.stringify(request.body.thinking),
+	);
+	check('effort sent in output_config', request.body.output_config?.effort === 'low');
+	check(
+		'no sampling parameters when unset',
+		request.body.temperature === undefined &&
+			request.body.top_p === undefined &&
+			request.body.top_k === undefined,
+	);
+}
+
+console.log('7b. supplyData: defaults send no speed, fallback or thinking');
+{
+	const ctx = makeCtx([{ ...TEXT_REPLY }]);
+	const model = await supplyChatModel(ctx, { model: 'claude-opus-5-5', options: {} });
+	await new LangchainChatModelAdapter(model, undefined).invoke([new HumanMessage('hi')]);
+	const request = ctx.requests[0];
+	check(
+		'no speed, fallbacks, thinking or output_config by default',
+		request.body.speed === undefined &&
+			request.body.fallbacks === undefined &&
+			request.body.thinking === undefined &&
+			request.body.output_config === undefined,
+		JSON.stringify(request.body),
+	);
+	check('no beta header by default', betaHeader(request) === '', betaHeader(request));
+}
+
+console.log('8. supplyData: progress-update display adds its beta header');
+{
+	const ctx = makeCtx([{ ...TEXT_REPLY }]);
+	const model = await supplyChatModel(ctx, {
+		model: 'claude-fable-5-2',
+		options: { thinkingMode: 'adaptive', thinkingDisplay: 'updates', betas: 'custom-beta-1' },
+	});
+	await new LangchainChatModelAdapter(model, undefined).invoke([new HumanMessage('hi')]);
+	const request = ctx.requests[0];
+	check(
+		'adaptive thinking with display "updates"',
+		request.body.thinking?.type === 'adaptive' && request.body.thinking?.display === 'updates',
+		JSON.stringify(request.body.thinking),
+	);
+	const betas = betaHeader(request).split(',');
+	check(
+		'display-updates beta header sent next to custom betas',
+		betas.includes('thinking-display-updates-2026-08-18') && betas.includes('custom-beta-1'),
+		betaHeader(request),
+	);
+}
+
+console.log('8b. supplyData: disabled thinking drops the display field');
+{
+	const ctx = makeCtx([{ ...TEXT_REPLY }]);
+	const model = await supplyChatModel(ctx, {
+		model: 'claude-haiku-5-5',
+		options: { thinkingMode: 'disabled', thinkingDisplay: 'summarized' },
+	});
+	await new LangchainChatModelAdapter(model, undefined).invoke([new HumanMessage('hi')]);
+	check(
+		'thinking is exactly {type: "disabled"}',
+		JSON.stringify(ctx.requests[0].body.thinking) === '{"type":"disabled"}',
+		JSON.stringify(ctx.requests[0].body.thinking),
+	);
+}
+
+console.log('9. generate: fallback marker block is kept as provider content');
+{
+	const fallbackBlock = {
+		type: 'fallback',
+		from: { model: 'claude-fable-5-2' },
+		to: { model: 'claude-opus-5-5' },
+		trigger: { type: 'refusal', category: 'cyber' },
+	};
+	const ctx = makeCtx([
+		{
+			id: 'msg_9',
+			content: [fallbackBlock, { type: 'text', text: 'Served by fallback.' }],
+			stop_reason: 'end_turn',
+			model: 'claude-opus-5-5',
+			usage: { input_tokens: 4, output_tokens: 4 },
+		},
+	]);
+	const result = await makeModel(ctx, { refusalFallback: true }).generate([
+		{ role: 'user', content: [{ type: 'text', text: 'hi' }] },
+	]);
+	const content = result.message.content;
+	const kept = content.find((part) => part.type === 'provider');
+	check(
+		'fallback block kept verbatim',
+		kept?.value?.type === 'fallback' && kept?.value?.to?.model === 'claude-opus-5-5',
+		JSON.stringify(content),
+	);
+	check(
+		'text part follows the fallback block',
+		content.some((part) => part.type === 'text' && part.text === 'Served by fallback.'),
+	);
+	check('fallbacks: "default" sent', ctx.requests[0].body.fallbacks === 'default');
+}
+
+console.log('10. generate: Files API file references need no beta header');
+{
+	const ctx = makeCtx([{ ...TEXT_REPLY }]);
+	const model = makeModel(ctx);
+	await model.generate([
+		{
+			role: 'user',
+			content: [
+				{ type: 'text', text: 'Summarize' },
+				{
+					type: 'file',
+					mediaType: 'application/pdf',
+					data: '',
+					providerMetadata: { fileId: 'file_011abc' },
+				},
+			],
+		},
+	]);
+	const request = ctx.requests[0];
+	const fileBlock = request.body.messages[0].content.find((b) => b.type === 'document');
+	check(
+		'file reference sent as a file source',
+		fileBlock?.source?.type === 'file' && fileBlock?.source?.file_id === 'file_011abc',
+		JSON.stringify(fileBlock),
+	);
+	check('no anthropic-beta header', betaHeader(request) === '', betaHeader(request));
+	check(
+		'API version header is pinned',
+		request.headers?.['anthropic-version'] === '2023-06-01',
+		request.headers?.['anthropic-version'],
+	);
+}
+
+console.log('11. generate: refusal maps to a content-filter finish');
+{
+	const ctx = makeCtx([
+		{
+			id: 'msg_11',
+			content: [],
+			stop_reason: 'refusal',
+			stop_details: { type: 'refusal', category: 'cyber', explanation: 'Declined.' },
+			model: 'claude-opus-5-5',
+			usage: { input_tokens: 4, output_tokens: 0 },
+		},
+	]);
+	const result = await makeModel(ctx).generate([
+		{ role: 'user', content: [{ type: 'text', text: 'hi' }] },
+	]);
+	check('finish reason is content-filter', result.finishReason === 'content-filter', result.finishReason);
+	check(
+		'stop details exposed in provider metadata',
+		result.providerMetadata?.stopDetails?.category === 'cyber',
+		JSON.stringify(result.providerMetadata),
+	);
 }
 
 // ---------------------------------------------------------------------------

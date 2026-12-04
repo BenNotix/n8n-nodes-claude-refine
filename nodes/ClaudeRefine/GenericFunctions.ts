@@ -12,17 +12,16 @@ import { deepCopy, jsonParse, NodeApiError, NodeOperationError } from 'n8n-workf
 export type ClaudeRefineContext = IExecuteFunctions | ILoadOptionsFunctions | ISupplyDataFunctions;
 
 /**
- * Current (and only recommended) API version. New Anthropic features ship as
- * additive changes or behind `anthropic-beta` headers, never as new versions.
+ * Pinned API version. Version 2026-10-21 rejects temperature, top_p and top_k
+ * on every model, so moving to it would break saved workflows that set them.
  */
 const ANTHROPIC_VERSION = '2023-06-01';
 
-/**
- * The Files API beta header. Sent on every /v1/files call and whenever a
- * message references an uploaded file — it also pins the list endpoints to the
- * `before_id`/`after_id` pagination format this node implements.
- */
-export const FILES_API_BETA = 'files-api-2025-04-14';
+/** Beta header that `thinking.display: "updates"` requires. */
+export const THINKING_DISPLAY_UPDATES_BETA = 'thinking-display-updates-2026-08-18';
+
+/** Beta header that the `fallbacks` request parameter requires. */
+export const SERVER_SIDE_FALLBACK_BETA = 'server-side-fallback-2026-07-01';
 
 /** Cache TTL choice shared by the system / tools / conversation breakpoints. */
 export type CacheTtl = 'none' | '5m' | '1h';
@@ -34,7 +33,7 @@ export interface ClaudeRequestExtras {
 	betas?: string[];
 	headers?: Record<string, string>;
 	/**
-	 * Response encoding — 'text' for batch results (JSONL), 'arraybuffer' for
+	 * Response encoding: 'text' for batch results (JSONL), 'arraybuffer' for
 	 * file downloads, 'stream' for server-sent events.
 	 */
 	encoding?: 'arraybuffer' | 'text' | 'stream';
@@ -97,18 +96,18 @@ function errorHint(errorType?: string, statusCode?: number): string | undefined 
 		case 'authentication_error':
 			return 'Check the API key in the Claude Refine credential';
 		case 'permission_error':
-			return 'The API key does not have permission for this resource — check its workspace scope';
+			return 'The API key does not have permission for this resource. Check its workspace scope.';
 		case 'rate_limit_error':
-			return 'Rate limit hit — add a Wait node or retry with backoff, or use the Batch resource for bulk work';
+			return 'Rate limit hit. Add a Wait node or retry with backoff, or use the Batch resource for bulk work.';
 		case 'overloaded_error':
-			return 'The Anthropic API is temporarily overloaded — retry in a moment';
+			return 'The Anthropic API is temporarily overloaded. Retry in a moment.';
 		case 'request_too_large':
-			return 'The request exceeds the size limit (32 MB for messages, 256 MB for batches)';
+			return 'The request exceeds the size limit (128 MB for messages, 256 MB for batches)';
 		case 'invalid_request_error':
-			return 'The request was rejected — check model-specific parameter rules (thinking, temperature, effort) in the node documentation';
+			return 'The request was rejected. Check the model-specific parameter rules (thinking, temperature, effort, tool choice) in the node documentation.';
 		default:
 			if (statusCode !== undefined && statusCode >= 500) {
-				return 'Anthropic server error — usually transient, retry in a moment';
+				return 'Anthropic server error. It is usually transient, so retry in a moment.';
 			}
 			return undefined;
 	}
@@ -195,39 +194,61 @@ export async function claudeApiRequest(
 }
 
 /**
- * Fetch every page of a `data[]`-shaped list endpoint (models, batches,
- * files) using `after_id` cursors. Stops early once `maxItems` is reached.
+ * Fetch every page of a `data[]`-shaped list endpoint. Models and batches use
+ * `after_id` cursors; the Files API uses an opaque `page` / `next_page`
+ * cursor. Stops early once `maxItems` is reached.
  */
 export async function claudeApiRequestAllItems(
 	this: ClaudeRefineContext,
 	endpoint: string,
-	extras: { qs?: IDataObject; betas?: string[]; maxItems?: number } = {},
+	extras: {
+		qs?: IDataObject;
+		betas?: string[];
+		maxItems?: number;
+		pagination?: 'afterId' | 'page';
+	} = {},
 ): Promise<IDataObject[]> {
 	const results: IDataObject[] = [];
-	let afterId: string | undefined;
+	const pageCursor = extras.pagination === 'page';
+	const pageSize = pageCursor ? 1000 : 100;
+	let cursor: string | undefined;
 
 	for (;;) {
-		const qs: IDataObject = { ...extras.qs, limit: 100 };
+		const qs: IDataObject = { ...extras.qs, limit: pageSize };
 		if (extras.maxItems !== undefined) {
-			qs.limit = Math.min(100, Math.max(1, extras.maxItems - results.length));
+			qs.limit = Math.min(pageSize, Math.max(1, extras.maxItems - results.length));
 		}
-		if (afterId !== undefined) {
-			qs.after_id = afterId;
+		if (cursor !== undefined) {
+			qs[pageCursor ? 'page' : 'after_id'] = cursor;
 		}
 		const response = await claudeApiRequest.call(this, 'GET', endpoint, {
 			qs,
 			betas: extras.betas,
 		});
-		const data = (response.data as IDataObject[] | undefined) ?? [];
+		const data = Array.isArray(response.data) ? (response.data as IDataObject[]) : [];
 		results.push(...data);
 
 		if (extras.maxItems !== undefined && results.length >= extras.maxItems) {
 			return results.slice(0, extras.maxItems);
 		}
-		if (response.has_more !== true || data.length === 0) {
+		if (data.length === 0) {
 			return results;
 		}
-		afterId = (response.last_id as string) ?? (data[data.length - 1].id as string);
+		if (pageCursor) {
+			if (typeof response.next_page !== 'string' || response.next_page === '') {
+				return results;
+			}
+			cursor = response.next_page;
+		} else {
+			if (response.has_more !== true) {
+				return results;
+			}
+			const lastId = response.last_id ?? data[data.length - 1].id;
+			if (typeof lastId !== 'string') {
+				return results;
+			}
+			cursor = lastId;
+		}
 	}
 }
 
@@ -298,22 +319,17 @@ interface AttachmentEntry {
 	enableCitations?: boolean;
 }
 
-/**
- * Build image/document content blocks from the Attachments parameter of an
- * item. Returns the blocks plus any beta headers they require (file IDs need
- * the Files API beta).
- */
+/** Build image/document content blocks from the Attachments parameter of an item. */
 export async function buildAttachmentBlocks(
 	this: IExecuteFunctions,
 	itemIndex: number,
-): Promise<{ blocks: IDataObject[]; betas: string[] }> {
+): Promise<IDataObject[]> {
 	const attachments = this.getNodeParameter(
 		'attachments.attachment',
 		itemIndex,
 		[],
 	) as AttachmentEntry[];
 	const blocks: IDataObject[] = [];
-	const betas: string[] = [];
 
 	for (const attachment of attachments) {
 		let source: IDataObject;
@@ -335,7 +351,7 @@ export async function buildAttachmentBlocks(
 				if (!mediaType) {
 					throw new NodeOperationError(
 						this.getNode(),
-						'The binary data has no MIME type — set the attachment Media Type explicitly',
+						'The binary data has no MIME type. Set the attachment Media Type explicitly.',
 						{ itemIndex },
 					);
 				}
@@ -375,7 +391,6 @@ export async function buildAttachmentBlocks(
 					});
 				}
 				source = { type: 'file', file_id: attachment.fileId };
-				betas.push(FILES_API_BETA);
 				break;
 			default:
 				continue;
@@ -396,7 +411,7 @@ export async function buildAttachmentBlocks(
 		blocks.push(block);
 	}
 
-	return { blocks, betas };
+	return blocks;
 }
 
 interface BuilderMessageEntry {
@@ -405,10 +420,44 @@ interface BuilderMessageEntry {
 	cacheControl?: CacheTtl;
 }
 
+export type ThinkingMode = 'default' | 'adaptive' | 'betweenTools' | 'disabled' | 'budget';
+
+export type ThinkingDisplay = 'default' | 'summarized' | 'omitted' | 'updates';
+
 interface ThinkingParameters {
-	mode?: 'default' | 'adaptive' | 'disabled' | 'budget';
+	mode?: ThinkingMode;
 	budgetTokens?: number;
-	display?: 'default' | 'summarized' | 'omitted';
+	display?: ThinkingDisplay;
+}
+
+/**
+ * Build the `thinking` request parameter and the beta headers it needs, or
+ * undefined to leave thinking at the model default.
+ */
+export function buildThinkingConfig(
+	mode: ThinkingMode | undefined,
+	display: ThinkingDisplay | undefined,
+	budgetTokens: number | undefined,
+): { thinking?: IDataObject; betas: string[] } {
+	const betas: string[] = [];
+	let thinking: IDataObject | undefined;
+	if (mode === 'adaptive') {
+		thinking = { type: 'adaptive' };
+	} else if (mode === 'budget') {
+		thinking = { type: 'enabled', budget_tokens: budgetTokens ?? 1024 };
+	} else if (mode === 'disabled') {
+		// The API rejects `display` next to these two types
+		return { thinking: { type: 'disabled' }, betas };
+	} else if (mode === 'betweenTools') {
+		return { thinking: { type: 'between_tools' }, betas };
+	}
+	if (thinking !== undefined && display !== undefined && display !== 'default') {
+		thinking.display = display;
+		if (display === 'updates') {
+			betas.push(THINKING_DISPLAY_UPDATES_BETA);
+		}
+	}
+	return { thinking, betas };
 }
 
 interface ToolsParameters {
@@ -419,6 +468,12 @@ interface ToolsParameters {
 	webSearchBlockedDomains?: string;
 	webFetch?: boolean;
 	webFetchMaxUses?: number;
+	webFetchAllowedDomains?: string;
+	webFetchBlockedDomains?: string;
+	webFetchCitations?: boolean;
+	webFetchFreshContent?: boolean;
+	webFetchMaxContentTokens?: number;
+	webDynamicFiltering?: boolean;
 	codeExecution?: boolean;
 	toolChoice?: 'auto' | 'any' | 'none' | 'tool';
 	toolChoiceName?: string;
@@ -434,22 +489,19 @@ function domainList(value: string | undefined): string[] | undefined {
 	return domains.length > 0 ? domains : undefined;
 }
 
-/** Whether any content block references an uploaded file (needs the Files API beta). */
-function messagesReferenceFiles(messages: IDataObject[]): boolean {
-	for (const message of messages) {
-		if (!Array.isArray(message.content)) {
-			continue;
-		}
-		for (const block of message.content as IDataObject[]) {
-			if (block.type === 'container_upload') {
-				return true;
-			}
-			if ((block.source as IDataObject | undefined)?.type === 'file') {
-				return true;
-			}
-		}
+/** Apply an allowed/blocked domain pair to a web tool definition (allowed wins). */
+function applyDomainFilter(
+	tool: IDataObject,
+	allowedDomains: string | undefined,
+	blockedDomains: string | undefined,
+): void {
+	const allowed = domainList(allowedDomains);
+	const blocked = domainList(blockedDomains);
+	if (allowed !== undefined) {
+		tool.allowed_domains = allowed;
+	} else if (blocked !== undefined) {
+		tool.blocked_domains = blocked;
 	}
-	return false;
 }
 
 /** Number of cache_control breakpoints across tools, system blocks and messages. */
@@ -529,17 +581,13 @@ export async function buildMessageRequestBody(
 				{ itemIndex },
 			);
 		}
-		// An expression can resolve to the upstream item's live data — copy it so
+		// An expression can resolve to the upstream item's live data. Copy it so
 		// the cache breakpoint / attachment merging below never mutates input items
 		messages = deepCopy(parsed) as IDataObject[];
 	}
 
 	// ---------- attachments (appended to the last user message) ----------
-	const { blocks: attachmentBlocks, betas: attachmentBetas } = await buildAttachmentBlocks.call(
-		this,
-		itemIndex,
-	);
-	betas.push(...attachmentBetas);
+	const attachmentBlocks = await buildAttachmentBlocks.call(this, itemIndex);
 	if (attachmentBlocks.length > 0) {
 		let lastUserIndex = -1;
 		for (let index = messages.length - 1; index >= 0; index--) {
@@ -572,12 +620,9 @@ export async function buildMessageRequestBody(
 	if (inputType === 'prompt' && simplePrompt.trim() === '' && attachmentBlocks.length === 0) {
 		throw new NodeOperationError(
 			this.getNode(),
-			'The Prompt field is empty — provide a prompt or add an attachment',
+			'The Prompt field is empty. Provide a prompt or add an attachment.',
 			{ itemIndex },
 		);
-	}
-	if (!betas.includes(FILES_API_BETA) && messagesReferenceFiles(messages)) {
-		betas.push(FILES_API_BETA);
 	}
 	body.messages = messages;
 
@@ -628,29 +673,50 @@ export async function buildMessageRequestBody(
 		}
 		tools.push(...(customTools as IDataObject[]));
 	}
+	// Dynamic filtering is the default of these tool versions; "direct" turns it
+	// off for models without programmatic tool calling
+	const directOnly = toolsParameters.webDynamicFiltering === false;
 	if (toolsParameters.webSearch === true) {
-		const webSearchTool: IDataObject = { type: 'web_search_20260209', name: 'web_search' };
+		const webSearchTool: IDataObject = { type: 'web_search_20260318', name: 'web_search' };
 		if (toolsParameters.webSearchMaxUses) {
 			webSearchTool.max_uses = toolsParameters.webSearchMaxUses;
 		}
-		const allowed = domainList(toolsParameters.webSearchAllowedDomains);
-		const blocked = domainList(toolsParameters.webSearchBlockedDomains);
-		if (allowed !== undefined) {
-			webSearchTool.allowed_domains = allowed;
-		} else if (blocked !== undefined) {
-			webSearchTool.blocked_domains = blocked;
+		applyDomainFilter(
+			webSearchTool,
+			toolsParameters.webSearchAllowedDomains,
+			toolsParameters.webSearchBlockedDomains,
+		);
+		if (directOnly) {
+			webSearchTool.allowed_callers = ['direct'];
 		}
 		tools.push(webSearchTool);
 	}
 	if (toolsParameters.webFetch === true) {
-		const webFetchTool: IDataObject = { type: 'web_fetch_20260209', name: 'web_fetch' };
+		const webFetchTool: IDataObject = { type: 'web_fetch_20260318', name: 'web_fetch' };
 		if (toolsParameters.webFetchMaxUses) {
 			webFetchTool.max_uses = toolsParameters.webFetchMaxUses;
+		}
+		applyDomainFilter(
+			webFetchTool,
+			toolsParameters.webFetchAllowedDomains,
+			toolsParameters.webFetchBlockedDomains,
+		);
+		if (toolsParameters.webFetchCitations === true) {
+			webFetchTool.citations = { enabled: true };
+		}
+		if (toolsParameters.webFetchMaxContentTokens) {
+			webFetchTool.max_content_tokens = toolsParameters.webFetchMaxContentTokens;
+		}
+		if (toolsParameters.webFetchFreshContent === true) {
+			webFetchTool.use_cache = false;
+		}
+		if (directOnly) {
+			webFetchTool.allowed_callers = ['direct'];
 		}
 		tools.push(webFetchTool);
 	}
 	if (toolsParameters.codeExecution === true) {
-		tools.push({ type: 'code_execution_20260120', name: 'code_execution' });
+		tools.push({ type: 'code_execution_20260521', name: 'code_execution' });
 	}
 	if (tools.length > 0) {
 		const toolsCache = cacheControlFor(caching.toolsTtl);
@@ -664,7 +730,7 @@ export async function buildMessageRequestBody(
 	if (breakpointCount > 4) {
 		throw new NodeOperationError(
 			this.getNode(),
-			`The request has ${breakpointCount} cache breakpoints but the API allows at most 4 — remove some "Cache Up to Here" markers or fixed Prompt Caching breakpoints`,
+			`The request has ${breakpointCount} cache breakpoints but the API allows at most 4. Remove some "Cache Up to Here" markers or fixed Prompt Caching breakpoints.`,
 			{ itemIndex },
 		);
 	}
@@ -690,20 +756,16 @@ export async function buildMessageRequestBody(
 	}
 
 	// ---------- thinking ----------
-	const thinking = this.getNodeParameter('thinking', itemIndex, {}) as ThinkingParameters;
-	if (thinking.mode !== undefined && thinking.mode !== 'default') {
-		if (thinking.mode === 'adaptive') {
-			const thinkingConfig: IDataObject = { type: 'adaptive' };
-			if (thinking.display !== undefined && thinking.display !== 'default') {
-				thinkingConfig.display = thinking.display;
-			}
-			body.thinking = thinkingConfig;
-		} else if (thinking.mode === 'disabled') {
-			body.thinking = { type: 'disabled' };
-		} else {
-			body.thinking = { type: 'enabled', budget_tokens: thinking.budgetTokens ?? 1024 };
-		}
+	const thinkingParameters = this.getNodeParameter('thinking', itemIndex, {}) as ThinkingParameters;
+	const { thinking, betas: thinkingBetas } = buildThinkingConfig(
+		thinkingParameters.mode,
+		thinkingParameters.display,
+		thinkingParameters.budgetTokens,
+	);
+	if (thinking !== undefined) {
+		body.thinking = thinking;
 	}
+	betas.push(...thinkingBetas);
 
 	// ---------- output config ----------
 	const outputParameters = this.getNodeParameter('output', itemIndex, {}) as {
@@ -746,6 +808,8 @@ export async function buildMessageRequestBody(
 		userId?: string;
 		serviceTier?: string;
 		inferenceGeo?: string;
+		speed?: string;
+		refusalFallback?: string;
 		betas?: string;
 		timeout?: number;
 		includeResponseHeaders?: boolean;
@@ -771,6 +835,13 @@ export async function buildMessageRequestBody(
 	}
 	if (options.inferenceGeo !== undefined && options.inferenceGeo !== 'default') {
 		body.inference_geo = options.inferenceGeo;
+	}
+	if (options.speed === 'fast') {
+		body.speed = 'fast';
+	}
+	if (options.refusalFallback === 'default') {
+		body.fallbacks = 'default';
+		betas.push(SERVER_SIDE_FALLBACK_BETA);
 	}
 	if (options.betas) {
 		betas.push(...options.betas.split(','));

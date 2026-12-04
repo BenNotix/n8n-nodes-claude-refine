@@ -34,7 +34,7 @@ export const modelFields: INodeProperties[] = [
 		displayOptions: { show: { resource: ['model'], operation: ['get'] } },
 		required: true,
 		default: '',
-		placeholder: 'e.g. claude-sonnet-4-6',
+		placeholder: 'e.g. claude-opus-5-5',
 		description: 'Model ID or alias',
 	},
 	{

@@ -18,7 +18,7 @@ export const fileOperations: INodeProperties[] = [
 				name: 'Download',
 				value: 'download',
 				description:
-					'Download the content of a file — only files created by code execution or skills are downloadable',
+					'Download the content of a file. Only files created by code execution or skills are downloadable.',
 				action: 'Download a file',
 			},
 			{
@@ -74,6 +74,16 @@ export const fileFields: INodeProperties[] = [
 		default: '',
 		placeholder: 'e.g. application/pdf',
 		description: 'Overrides the MIME type stored on the binary property',
+	},
+	{
+		displayName: 'Expire After (Seconds)',
+		name: 'expiresInSeconds',
+		type: 'number',
+		typeOptions: { minValue: 0, maxValue: 7776000 },
+		displayOptions: { show: { resource: ['file'], operation: ['upload'] } },
+		default: 0,
+		description:
+			'Make the file expire automatically after this many seconds, from 3600 (1 hour) to 7776000 (90 days). Set 0 to keep the file until you delete it.',
 	},
 	// ----------------------------------------
 	//     file: delete / download / get
