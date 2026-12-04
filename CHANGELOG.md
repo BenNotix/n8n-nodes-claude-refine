@@ -5,6 +5,35 @@ All notable changes to this project will be documented in this file.
 The format is based on [Keep a Changelog](https://keepachangelog.com/en/1.1.0/),
 and this project adheres to [Semantic Versioning](https://semver.org/spec/v2.0.0.html).
 
+## [1.3.0] - 2026-12-04
+
+### Added
+
+- Support for the Claude 5 models: Fable 5.2 (`claude-fable-5-2`), Opus 5.5 (`claude-opus-5-5`), Sonnet 5.5 (`claude-sonnet-5-5`) and Haiku 5.5 (`claude-haiku-5-5`). Field descriptions, the README parameter rules and the batch request template are updated for them.
+- Thinking: **Between Tools** mode (`thinking.type: between_tools`, Sonnet 5.5) and the **Progress Updates (Beta)** display, which sends the `thinking-display-updates-2026-08-18` header. Both nodes.
+- **Speed** option for fast mode (`speed: fast`). Both nodes.
+- **Refusal Fallback (Beta)** option (`fallbacks: default` with the `server-side-fallback-2026-07-01` header). Fallback marker blocks are returned in `fallbacks` of the simplified output, and the Chat Model keeps them in the replayed history. Both nodes.
+- Web Fetch: allowed and blocked domains, citations, maximum content tokens and a fresh-content switch.
+- Web Search and Web Fetch: **Dynamic Filtering** switch. Turn it off to send `allowed_callers: ["direct"]` on models without programmatic tool calling.
+- File Upload: **Expire After (Seconds)** (`expires_in_seconds`, 1 hour to 90 days).
+- `builderHint` on both nodes, so that the n8n workflow builder can find them and knows they work together.
+- Behavioral tests for the new Chat Model options, fallback blocks, refusal stop details and Files API references.
+
+### Changed
+
+- The Files API is generally available: the node no longer sends the `files-api-2025-04-14` beta header, and File Get Many uses page-based pagination.
+- Server tools use the current versions: `web_search_20260318`, `web_fetch_20260318` and `code_execution_20260521`.
+- Batch and File **Delete** return `{ deleted: true, id }`, as the n8n UX guidelines require.
+- The request size hint shows the current 128 MB limit for messages.
+- Examples use Claude Sonnet 5.5.
+- Tooling: `@n8n/node-cli` 1.5, ESLint 9.39, Prettier 3.10, release-it 21, TypeScript 5.9, `@n8n/ai-node-sdk` 1.4. CI and publish workflows run on Node.js 24.
+- The credential notice points to the Claude Console at platform.claude.com.
+- User-facing text no longer contains long dashes.
+
+### Fixed
+
+- Behavioral tests stream through the public `stream()` method, because `bindTools` of the n8n LangChain adapter now returns a runnable binding.
+
 ## [1.2.1] - 2026-09-01
 
 ### Fixed

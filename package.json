@@ -1,7 +1,7 @@
 {
 	"name": "n8n-nodes-claude-refine",
-	"version": "1.2.1",
-	"description": "n8n community nodes for the Anthropic Claude API — messages with prompt caching, extended thinking, structured outputs, citations, vision, server tools, message batches, token counting, files and models, plus a cache-enabled Chat Model for AI Agents",
+	"version": "1.3.0",
+	"description": "n8n community nodes for the Anthropic Claude API: messages with prompt caching, thinking and effort control, fast mode, structured outputs, citations, vision, server tools, message batches, token counting, files and models, plus a cache-enabled Chat Model for AI Agents",
 	"keywords": [
 		"n8n-community-node-package",
 		"anthropic",
